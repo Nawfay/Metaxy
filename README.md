@@ -4,8 +4,6 @@
 
 A calm, lean desktop IDE built for working alongside terminal coding agents. Terminals, git, and code sit side by side with zero clutter.
 
-Built with Tauri 2 (Rust), React, CodeMirror 6, and xterm.js.
-
 ## Features
 
 **Terminals & Agents**
