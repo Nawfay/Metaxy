@@ -62,6 +62,16 @@ function emit() {
   for (const fn of listeners) fn()
 }
 
+export function syncClisFromStorage() {
+  emit()
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === KEY || e.key === null) emit()
+  })
+}
+
 function hydrate(c: Cli): Cli {
   const def = DEFAULT_CLIS.find((d) => d.id === c.id || d.command === c.command.trim())
   if (!def) return { discover: "none", ...c }

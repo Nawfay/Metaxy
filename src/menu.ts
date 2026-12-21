@@ -2,11 +2,12 @@ import { getVersion } from "@tauri-apps/api/app"
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { api } from "@/lib/api"
-import { getKeybind, onKeybindsChange, type KeybindId } from "@/lib/keybinds"
+import { syncClisFromStorage } from "@/lib/clis"
+import { getKeybind, onKeybindsChange, syncKeybindsFromStorage, type KeybindId } from "@/lib/keybinds"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { basename, relative, tildify } from "@/lib/utils"
-import { get, set, setTheme, showTab, toast, useStore, worktreeFor } from "@/store"
+import { get, set, setTheme, showTab, syncSharedSettingsFromStorage, toast, useStore, worktreeFor } from "@/store"
 import { closeSession, cycleSession, liveTerminal, newSession, openLauncherTab } from "@/terminal/sessions"
 import { checkForUpdates } from "@/updater"
 import {
@@ -282,6 +283,10 @@ export async function installMenu() {
   // menu (wired to its own state) whenever it comes to the front.
   const menu = await Menu.new({ items: [app, file, edit, session, gitMenu, view, windowMenu] })
   const activate = async () => {
+    syncKeybindsFromStorage()
+    syncSharedSettingsFromStorage()
+    syncClisFromStorage()
+    syncAccelerators()
     await menu.setAsAppMenu()
     await windowMenu.setAsWindowsMenuForNSApp().catch(() => {})
     await refreshRecent()

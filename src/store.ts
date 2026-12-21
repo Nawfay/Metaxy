@@ -192,14 +192,47 @@ export const useStore = create<State>(() => ({
 export const get = useStore.getState
 export const set = useStore.setState
 
+let syncingFromStorage = false
+
 useStore.subscribe((s, prev) => {
   if (s.sidebarOpen !== prev.sidebarOpen) storage.set("metaxy:sidebarOpen", s.sidebarOpen)
   if (s.sidebarTab !== prev.sidebarTab) storage.set("metaxy:sidebarTab:v2", s.sidebarTab)
   if (s.editorOpen !== prev.editorOpen) storage.set("metaxy:editorOpen", s.editorOpen)
   if (s.terminalOpen !== prev.terminalOpen) storage.set("metaxy:terminalOpen", s.terminalOpen)
   if (s.terminalDock !== prev.terminalDock) storage.set("metaxy:terminalDock", s.terminalDock)
-  if (s.prefs !== prev.prefs) savePrefs(s.prefs)
+  if (!syncingFromStorage && s.prefs !== prev.prefs) savePrefs(s.prefs)
 })
+
+/** Re-reads shared prefs & theme from localStorage when modified in another Metaxy window. */
+export function syncSharedSettingsFromStorage() {
+  syncingFromStorage = true
+  try {
+    const nextPrefs = loadPrefs()
+    if (JSON.stringify(nextPrefs) !== JSON.stringify(get().prefs)) {
+      set({ prefs: nextPrefs })
+    }
+    try {
+      const savedTheme = localStorage.getItem("metaxy:theme")
+      if (savedTheme === "dark" || savedTheme === "light") {
+        const nextDark = savedTheme === "dark"
+        if (nextDark !== get().dark) {
+          document.documentElement.classList.toggle("dark", nextDark)
+          set({ dark: nextDark })
+        }
+      }
+    } catch {}
+  } finally {
+    syncingFromStorage = false
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === "metaxy:prefs" || e.key === "metaxy:theme" || e.key === null) {
+      syncSharedSettingsFromStorage()
+    }
+  })
+}
 
 export function updatePrefs(patch: Partial<Prefs>) {
   set((s) => ({ prefs: { ...s.prefs, ...patch } }))

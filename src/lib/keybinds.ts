@@ -52,11 +52,30 @@ const STORAGE_KEY = "metaxy:keybinds"
 
 const DEFAULTS: KeybindMap = Object.fromEntries(KEYBIND_DEFS.map((d) => [d.id, d.defaultAccel])) as KeybindMap
 
-let current: KeybindMap = { ...DEFAULTS, ...storage.get<Partial<KeybindMap>>(STORAGE_KEY, {}) }
+function readStored(): KeybindMap {
+  return { ...DEFAULTS, ...storage.get<Partial<KeybindMap>>(STORAGE_KEY, {}) }
+}
+
+let current: KeybindMap = readStored()
 const listeners = new Set<() => void>()
 
 function emit() {
   for (const fn of listeners) fn()
+}
+
+/** Re-reads keybinds from localStorage (e.g. when another Metaxy window changed them) and notifies listeners if anything changed. */
+export function syncKeybindsFromStorage() {
+  const next = readStored()
+  const changed = KEYBIND_DEFS.some((d) => next[d.id] !== current[d.id])
+  if (!changed) return
+  current = next
+  emit()
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === STORAGE_KEY || e.key === null) syncKeybindsFromStorage()
+  })
 }
 
 export function getKeybinds(): KeybindMap {
