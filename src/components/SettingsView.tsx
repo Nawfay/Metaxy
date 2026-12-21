@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
   TerminalSquare,
   Trash2,
+  X,
   type LucideIcon,
 } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -28,7 +29,7 @@ import {
   useKeybinds,
   type KeybindId,
 } from "@/lib/keybinds"
-import { DEFAULT_PREFS, type CursorStyle, type MarkdownMode } from "@/lib/settings"
+import { DEFAULT_HIDDEN_PATTERNS, DEFAULT_PREFS, type CursorStyle, type MarkdownMode } from "@/lib/settings"
 import { cn, storage } from "@/lib/utils"
 import { setMenuAcceleratorsPaused } from "@/menu"
 import { get, resetPrefs, set, setTheme, toast, updatePrefs, useStore, type TerminalDock } from "@/store"
@@ -193,6 +194,7 @@ export function SettingsView() {
   const [recording, setRecording] = useState<KeybindId | null>(null)
   const [conflict, setConflict] = useState<string | null>(null)
   const [shortcutFilter, setShortcutFilter] = useState("")
+  const [newHidden, setNewHidden] = useState("")
 
   useEffect(() => {
     void api.cliStatus().then((s) => setCliInstalled(s.installed)).catch(() => {})
@@ -404,6 +406,75 @@ export function SettingsView() {
                       Check for updates
                     </Button>
                   </ControlRow>
+                </div>
+
+                <div className="space-y-3 border-t pt-5">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-medium">Hidden files &amp; folders</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        Names or wildcard patterns (like <span className="font-mono">__pycache__</span> or <span className="font-mono">*.pyc</span>) never shown in the file tree or Quick Open. Right-click any item in the file tree to hide it.
+                      </p>
+                    </div>
+                    {JSON.stringify(prefs.hiddenPatterns) !== JSON.stringify(DEFAULT_HIDDEN_PATTERNS) && (
+                      <button
+                        type="button"
+                        onClick={() => updatePrefs({ hiddenPatterns: [...DEFAULT_HIDDEN_PATTERNS] })}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Defaults
+                      </button>
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const clean = newHidden.trim().replace(/\/+$/, "")
+                      if (!clean) return
+                      if (!prefs.hiddenPatterns.includes(clean)) {
+                        updatePrefs({ hiddenPatterns: [...prefs.hiddenPatterns, clean] })
+                      }
+                      setNewHidden("")
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      value={newHidden}
+                      onChange={(e) => setNewHidden(e.target.value)}
+                      placeholder="Add name or glob (e.g. __pycache__, node_modules, *.pyc)"
+                      spellCheck={false}
+                      className={cn(inputClass, "h-8 flex-1 font-mono text-xs")}
+                    />
+                    <Button type="submit" size="sm" variant="outline" disabled={!newHidden.trim()}>
+                      <Plus className="!size-3.5" />
+                      Add
+                    </Button>
+                  </form>
+
+                  {prefs.hiddenPatterns.length === 0 ? (
+                    <p className="text-xs text-muted-foreground/60">No hidden patterns — showing all files and folders.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {prefs.hiddenPatterns.map((pat) => (
+                        <span
+                          key={pat}
+                          className="inline-flex items-center gap-1.5 rounded-md border bg-muted/35 px-2 py-0.5 font-mono text-xs text-foreground/90"
+                        >
+                          <span>{pat}</span>
+                          <button
+                            type="button"
+                            title={`Show "${pat}" again`}
+                            onClick={() => updatePrefs({ hiddenPatterns: prefs.hiddenPatterns.filter((p) => p !== pat) })}
+                            className="rounded text-muted-foreground/70 transition-colors hover:text-destructive"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

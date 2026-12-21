@@ -4,8 +4,9 @@ import { ask } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
+import { matchesHiddenPattern } from "@/lib/settings"
 import { basename, cn, dirname, relative, storage } from "@/lib/utils"
-import { get, toast, useStore } from "@/store"
+import { get, set, toast, updatePrefs, useStore } from "@/store"
 import { openLauncherTab, pasteInto } from "@/terminal/sessions"
 import { addToGitignore, applyGitignore, openFile, refreshGitSoon } from "@/workspace"
 import { FileIcon } from "./FileIcon"
@@ -325,6 +326,7 @@ export function FileTree() {
   }
 
   const isGit = useStore((s) => !!s.repo?.isGit)
+  const hiddenPatterns = useStore((s) => s.prefs.hiddenPatterns)
 
   const duplicate = async (e: Entry) => {
     try {
@@ -346,6 +348,23 @@ export function FileTree() {
   const refreshTree = () => {
     void load(root)
     expanded.forEach((d) => void load(d))
+  }
+
+  const hidePattern = (pat: string) => {
+    const clean = pat.trim().replace(/\/+$/, "")
+    if (!clean) return
+    const prev = get().prefs.hiddenPatterns
+    if (prev.includes(clean)) {
+      toast(`"${clean}" is already hidden`)
+      return
+    }
+    updatePrefs({ hiddenPatterns: [...prev, clean] })
+    toast(`hiding "${clean}" in file tree`, {
+      action: {
+        label: "Undo",
+        run: () => updatePrefs({ hiddenPatterns: get().prefs.hiddenPatterns.filter((p) => p !== clean) }),
+      },
+    })
   }
 
   const menu = (e: Entry) => {
@@ -374,7 +393,10 @@ export function FileTree() {
       isGit && !isGitignore && { label: "Add to .gitignore", action: () => void addToGitignore(root, pattern) },
       isGit && !isGitignore && Boolean(extPattern) && { label: `Ignore all ${extPattern}`, action: () => void addToGitignore(root, extPattern!) },
       isGit && isGitignore && { label: "Apply / Refresh .gitignore", action: () => void applyGitignore(root) },
-      isGit && "-",
+      "-",
+      { label: `Never Show "${e.name}"`, action: () => hidePattern(e.name) },
+      Boolean(extPattern) && { label: `Never Show "${extPattern}"`, action: () => hidePattern(extPattern!) },
+      "-",
       { label: "Duplicate", action: () => void duplicate(e) },
       { label: "Rename…", action: () => setPending({ kind: "rename", path: e.path }) },
       { label: "Reveal in Finder", action: () => void api.reveal(e.path) },
@@ -388,8 +410,9 @@ export function FileTree() {
   }
 
   const renderDir = (dir: string, depth: number): React.ReactNode => {
-    const list = children[dir]
-    if (!list) return null
+    const rawList = children[dir]
+    if (!rawList) return null
+    const list = hiddenPatterns.length > 0 ? rawList.filter((e) => !matchesHiddenPattern(e.name, hiddenPatterns)) : rawList
     const creating = pending && pending.kind !== "rename" && pending.dir === dir ? pending.kind : null
     return (
       <>
@@ -489,7 +512,8 @@ export function FileTree() {
             { label: "Copy Folder Path", action: () => void api.copyText(root).then(() => toast("copied folder path")) },
             { label: "Collapse All Folders", action: collapseAll },
             { label: "Refresh", action: refreshTree },
-            isGit && "-",
+            "-",
+            { label: "Manage Hidden Files…", action: () => set({ settingsOpen: true }) },
             isGit && { label: "Apply / Refresh .gitignore", action: () => void applyGitignore(root) },
           ])
         }}

@@ -7,6 +7,7 @@ import { Field, Kbd, Modal, inputClass } from "@/components/ui/modal"
 import { api, type DiscoveredSession, type LandStrategy, type OpEntry } from "@/lib/api"
 import { getClis } from "@/lib/clis"
 import { fuzzyFilter } from "@/lib/fuzzy"
+import { pathMatchesHidden } from "@/lib/settings"
 import { basename, cn, dirname, mod, storage, tildify, timeAgo } from "@/lib/utils"
 import { branchLabel, set, showTab, toast, useStore, type NoteDraft } from "@/store"
 import { newSession } from "@/terminal/sessions"
@@ -424,14 +425,18 @@ function Land({ branch }: { branch: string }) {
 
 function QuickOpen() {
   const root = useStore((s) => s.active)!
+  const hiddenPatterns = useStore((s) => s.prefs.hiddenPatterns)
   const [files, setFiles] = useState<string[] | null>(null)
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
   const list = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    void api.listFiles(root).then(setFiles).catch(() => setFiles([]))
-  }, [root])
+    void api
+      .listFiles(root)
+      .then((all) => setFiles(all.filter((f) => !pathMatchesHidden(f, hiddenPatterns))))
+      .catch(() => setFiles([]))
+  }, [root, hiddenPatterns])
 
   const recent = storage.get<string[]>(`metaxy:recentFiles:${root}`, [])
   const results = useMemo(() => {
