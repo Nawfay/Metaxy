@@ -4,6 +4,8 @@
 
 A calm, lean desktop IDE built for working alongside terminal coding agents. Terminals, git, and code sit side by side with zero clutter.
 
+![Metaxy editor, file tree, and agent terminal](docs/workspace.jpg)
+
 ## Features
 
 **Terminals & Agents**
