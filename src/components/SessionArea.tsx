@@ -10,6 +10,7 @@ import {
   RotateCcw,
   StickyNote,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -421,6 +422,22 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
     return items.filter((it) => it.name.toLowerCase().includes(q) || it.command.toLowerCase().includes(q))
   }, [clis, q])
 
+  const deleteDiscovered = async (s: DiscoveredSession) => {
+    const ok = await ask(`Delete "${s.title}" (${s.agent})?`, {
+      title: "Delete session",
+      kind: "warning",
+      okLabel: "Delete",
+    })
+    if (!ok) return
+    try {
+      await api.deleteAgentSession(s.agent, s.sessionId, s.cwd)
+      setDiscovered((list) => list.filter((x) => !(x.agent === s.agent && x.sessionId === s.sessionId)))
+      toast(`deleted ${s.agent} session`)
+    } catch (e) {
+      toast(String(e).replace(/^Error: /, ""), { error: true })
+    }
+  }
+
   const filteredSessions = useMemo(() => {
     if (!q) return discovered.slice(0, 12)
     return discovered
@@ -668,6 +685,11 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
                             toast("copied session id")
                           },
                         },
+                        "-",
+                        {
+                          label: "Delete Session…",
+                          action: () => void deleteDiscovered(s),
+                        },
                       ])
                     }}
                     className="group flex items-center gap-1 rounded-md px-2 py-1 transition-colors hover:bg-accent"
@@ -695,6 +717,14 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
                     >
                       <GitFork className="h-2.5 w-2.5" />
                       <span>Fork</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete session"
+                      onClick={() => void deleteDiscovered(s)}
+                      className="hidden shrink-0 items-center justify-center rounded border border-border/70 bg-background/80 p-1 text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive group-hover:inline-flex"
+                    >
+                      <Trash2 className="h-3 w-3" />
                     </button>
                     <span className="shrink-0 pl-1 text-[10.5px] tabular-nums text-muted-foreground/50 group-hover:hidden">
                       {shortAgo(s.updatedAt)}

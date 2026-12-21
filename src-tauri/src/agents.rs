@@ -353,3 +353,152 @@ pub async fn discover_agent_sessions(roots: Vec<String>) -> Result<Vec<Discovere
     }
     Ok(result)
 }
+
+fn trash_or_remove(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if let Ok(out) = Command::new("/usr/bin/trash").arg(path).output() {
+        if out.status.success() {
+            return Ok(());
+        }
+    }
+    if path.is_dir() {
+        fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+fn delete_claude_session(session_id: &str, cwd: Option<&str>) -> Result<(), String> {
+    let home = home_dir().ok_or_else(|| "could not determine home directory".to_string())?;
+    let projects = home.join(".claude/projects");
+    let mut removed = false;
+
+    if let Some(dir_str) = cwd {
+        let canon = fs::canonicalize(dir_str).unwrap_or_else(|_| PathBuf::from(dir_str));
+        let proj = projects.join(claude_project_slug(&canon.to_string_lossy()));
+        let jsonl = proj.join(format!("{session_id}.jsonl"));
+        if jsonl.exists() {
+            trash_or_remove(&jsonl)?;
+            removed = true;
+        }
+        let subdir = proj.join(session_id);
+        if subdir.is_dir() {
+            trash_or_remove(&subdir)?;
+        }
+    }
+
+    if !removed {
+        if let Ok(entries) = fs::read_dir(&projects) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let jsonl = p.join(format!("{session_id}.jsonl"));
+                if jsonl.exists() {
+                    trash_or_remove(&jsonl)?;
+                    let subdir = p.join(session_id);
+                    if subdir.is_dir() {
+                        let _ = trash_or_remove(&subdir);
+                    }
+                    removed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if removed {
+        Ok(())
+    } else {
+        Err("session file not found".into())
+    }
+}
+
+fn delete_codex_session(session_id: &str) -> Result<(), String> {
+    let home = home_dir().ok_or_else(|| "could not determine home directory".to_string())?;
+    let root = home.join(".codex/sessions");
+    if !root.is_dir() {
+        return Err("codex sessions folder not found".into());
+    }
+    let mut files = Vec::new();
+    collect_recent_jsonl(&root, &mut files);
+    for (_, path) in files {
+        let matched_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.contains(session_id))
+            .unwrap_or(false);
+        let matched_header = if matched_name {
+            true
+        } else {
+            let Ok(f) = File::open(&path) else { continue };
+            let mut reader = BufReader::new(f);
+            let mut first = String::new();
+            if reader.read_line(&mut first).is_err() || first.is_empty() {
+                continue;
+            }
+            serde_json::from_str::<serde_json::Value>(&first)
+                .ok()
+                .and_then(|v| {
+                    v.get("payload")
+                        .and_then(|p| p.get("id").or_else(|| p.get("session_id")))
+                        .and_then(|s| s.as_str())
+                        .map(|s| s == session_id)
+                })
+                .unwrap_or(false)
+        };
+        if matched_header {
+            trash_or_remove(&path)?;
+            return Ok(());
+        }
+    }
+    Err("codex session file not found".into())
+}
+
+fn delete_agy_session(session_id: &str) -> Result<(), String> {
+    let out = Command::new("agy")
+        .args(["conversations", "clean", "--yes", session_id])
+        .env("PATH", tools::search_path())
+        .output()
+        .map_err(|e| format!("couldn't run agy: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "agy conversations clean failed".into()
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn delete_agent_session(agent: String, session_id: String, cwd: Option<String>) -> Result<(), String> {
+    let sid = session_id.trim().to_string();
+    if sid.is_empty() || sid.starts_with('-') || sid.contains('/') || sid.contains('\\') || sid.contains("..") {
+        return Err("invalid session ID".into());
+    }
+    let agent_lc = agent.trim().to_lowercase();
+    tools::blocking(move || {
+        match agent_lc.as_str() {
+            "claude" => delete_claude_session(&sid, cwd.as_deref())?,
+            "codex" => delete_codex_session(&sid)?,
+            "agy" => delete_agy_session(&sid)?,
+            other => return Err(format!("deleting {other} sessions isn't supported")),
+        }
+        if let Some(cache) = DISCOVERY_CACHE.get() {
+            if let Ok(mut guard) = cache.lock() {
+                guard.clear();
+            }
+        }
+        Ok(())
+    })
+    .await
+}

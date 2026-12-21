@@ -76,6 +76,7 @@ pub fn run() {
             terminal::term_kill,
             terminal::term_foreground,
             agents::discover_agent_sessions,
+            agents::delete_agent_session,
             watch::watch,
             git::repo_open,
             git::git_worktrees,

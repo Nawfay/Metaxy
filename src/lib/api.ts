@@ -101,6 +101,8 @@ export const api = {
   termKill: (id: string) => invoke<void>("term_kill", { id }),
   termForeground: (ids: string[]) => invoke<Record<string, string>>("term_foreground", { ids }),
   discoverAgentSessions: (roots: string[]) => invoke<DiscoveredSession[]>("discover_agent_sessions", { roots }),
+  deleteAgentSession: (agent: string, sessionId: string, cwd?: string) =>
+    invoke<void>("delete_agent_session", { agent, sessionId, cwd: cwd ?? null }),
 
   watch: (roots: string[], gitDir: string | null) => invoke<void>("watch", { roots, gitDir }),
 
