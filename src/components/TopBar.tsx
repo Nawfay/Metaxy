@@ -1,14 +1,14 @@
-import { Check, ChevronDown, Code2, FolderGit2, GitBranch, Loader2, PanelLeft, Pencil, Plus, Settings, TerminalSquare } from "lucide-react"
+import { Check, ChevronDown, Code2, FolderGit2, GitBranch, Loader2, PanelLeft, Plus, Settings, TerminalSquare } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import logoHybrid from "@/assets/logo-hybrid.svg"
 import { Button } from "@/components/ui/button"
-import { api, type Branch } from "@/lib/api"
+import { api, type Branch, type Worktree } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
 import { formatAccelerator, useKeybinds } from "@/lib/keybinds"
 import { cn, tildify } from "@/lib/utils"
 import { branchLabel, get, set, toast, useStore } from "@/store"
 import { killAllSessions, newSession, openLauncherTab } from "@/terminal/sessions"
-import { closeRepo, gitAction, setActive } from "@/workspace"
+import { closeRepo, gitAction, removeWorktree, setActive } from "@/workspace"
 
 function WorktreeSwitcher() {
   const repoRoot = useStore((s) => s.repo?.root)
@@ -48,12 +48,49 @@ function WorktreeSwitcher() {
   const currentBranch = current?.branch ?? statuses[active]?.branch ?? null
   const op = statuses[active]?.operation
 
+  const hasMultiWorktrees = worktrees.length > 1
   const q = filter.trim().toLowerCase()
-  const filteredLocal = q ? localBranches.filter((b) => b.name.toLowerCase().includes(q)) : localBranches
+  const visibleLocal = hasMultiWorktrees ? localBranches.filter((b) => !b.worktree) : localBranches
+  const filteredLocal = q ? visibleLocal.filter((b) => b.name.toLowerCase().includes(q)) : visibleLocal
   const filteredRemote = q ? remoteBranches.filter((b) => b.name.toLowerCase().includes(q)) : remoteBranches.slice(0, 8)
   const filteredWorktrees = q
     ? worktrees.filter((w) => (branchLabel(w) ?? "").toLowerCase().includes(q) || w.path.toLowerCase().includes(q))
     : worktrees
+
+  const worktreeContextMenu = (w: Worktree) => {
+    void popup([
+      Boolean(w.branch) && {
+        label: `Rename ${w.branch}…`,
+        action: () => {
+          setOpen(false)
+          set({ dialog: { kind: "renameBranch", from: w.branch! } })
+        },
+      },
+      Boolean(w.branch) && {
+        label: "Copy Branch Name",
+        action: () => void api.copyText(w.branch!).then(() => toast("copied branch name")),
+      },
+      Boolean(w.branch) && "-",
+      { label: "Reveal Folder in Finder", action: () => void api.reveal(w.path) },
+      { label: "Copy Folder Path", action: () => void api.copyText(w.path).then(() => toast("copied folder path")) },
+      !w.main && "-",
+      !w.main && {
+        label: "Remove Worktree…",
+        action: () => {
+          setOpen(false)
+          void removeWorktree(w.path, false)
+        },
+      },
+      !w.main &&
+        Boolean(w.branch) && {
+          label: "Remove Worktree and Branch…",
+          action: () => {
+            setOpen(false)
+            void removeWorktree(w.path, true)
+          },
+        },
+    ])
+  }
 
   const switchToBranch = (b: Branch) => {
     setOpen(false)
@@ -107,7 +144,24 @@ function WorktreeSwitcher() {
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        title="Switch branch or worktree"
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          void popup([
+            Boolean(currentBranch) && {
+              label: `Rename ${currentBranch}…`,
+              action: () => set({ dialog: { kind: "renameBranch", from: currentBranch! } }),
+            },
+            Boolean(currentBranch) && {
+              label: "Copy Branch Name",
+              action: () => void api.copyText(currentBranch!).then(() => toast("copied branch name")),
+            },
+            Boolean(currentBranch) && "-",
+            { label: "New Branch…", action: () => set({ dialog: { kind: "newBranch" } }) },
+            { label: "New Worktree…", action: () => set({ dialog: { kind: "worktree" } }) },
+          ])
+        }}
+        title="Switch branch or worktree (right-click for branch actions)"
         className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
         <GitBranch className="h-3.5 w-3.5 shrink-0" />
@@ -131,8 +185,8 @@ function WorktreeSwitcher() {
           )}
 
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
-            {worktrees.length > 1 && filteredWorktrees.length > 0 && (
-              <div className="pb-1">
+            {hasMultiWorktrees && filteredWorktrees.length > 0 && (
+              <div>
                 <p className="px-3 py-1 text-[10px] uppercase tracking-wider text-muted-foreground/60">Worktrees</p>
                 {filteredWorktrees.map((w) => (
                   <button
@@ -140,6 +194,11 @@ function WorktreeSwitcher() {
                     onClick={() => {
                       setActive(w.path)
                       setOpen(false)
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      worktreeContextMenu(w)
                     }}
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent"
                   >
@@ -153,41 +212,41 @@ function WorktreeSwitcher() {
                     )}
                   </button>
                 ))}
-                <div className="my-1 border-t" />
               </div>
             )}
 
-            <div>
-              <p className="px-3 py-1 text-[10px] uppercase tracking-wider text-muted-foreground/60">Branches</p>
-              {filteredLocal.length === 0 ? (
-                <p className="px-3 py-1.5 text-xs text-muted-foreground/60">
-                  {localBranches.length === 0 ? "No commits yet" : "No matching branches"}
+            {(!hasMultiWorktrees || filteredLocal.length > 0) && (
+              <div className={cn(hasMultiWorktrees && filteredWorktrees.length > 0 && "mt-1 border-t pt-1")}>
+                <p className="px-3 py-1 text-[10px] uppercase tracking-wider text-muted-foreground/60">
+                  {hasMultiWorktrees ? "Other branches" : "Branches"}
                 </p>
-              ) : (
-                filteredLocal.map((b) => {
-                  const isCurrent = b.name === currentBranch
-                  const inOtherWt = Boolean(b.worktree && b.worktree !== active)
-                  return (
-                    <button
-                      key={b.name}
-                      onClick={() => switchToBranch(b)}
-                      onContextMenu={(e) => {
-                        e.preventDefault()
-                        branchContextMenu(b)
-                      }}
-                      title={inOtherWt ? `Jump to worktree ${tildify(b.worktree!)}` : `Switch to ${b.name}`}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent"
-                    >
-                      <Check className={cn("h-3.5 w-3.5 shrink-0", isCurrent ? "opacity-100" : "opacity-0")} />
-                      <span className={cn("min-w-0 flex-1 truncate text-xs", isCurrent && "font-medium text-foreground")}>{b.name}</span>
-                      {inOtherWt && (
-                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[9.5px] text-muted-foreground">worktree</span>
-                      )}
-                    </button>
-                  )
-                })
-              )}
-            </div>
+                {filteredLocal.length === 0 ? (
+                  <p className="px-3 py-1.5 text-xs text-muted-foreground/60">
+                    {localBranches.length === 0 ? "No commits yet" : "No matching branches"}
+                  </p>
+                ) : (
+                  filteredLocal.map((b) => {
+                    const isCurrent = b.name === currentBranch
+                    return (
+                      <button
+                        key={b.name}
+                        onClick={() => switchToBranch(b)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          branchContextMenu(b)
+                        }}
+                        title={`Switch to ${b.name}`}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent"
+                      >
+                        <Check className={cn("h-3.5 w-3.5 shrink-0", isCurrent ? "opacity-100" : "opacity-0")} />
+                        <span className={cn("min-w-0 flex-1 truncate text-xs", isCurrent && "font-medium text-foreground")}>{b.name}</span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            )}
 
             {filteredRemote.length > 0 && (
               <div className="mt-1 border-t pt-1">
@@ -198,6 +257,7 @@ function WorktreeSwitcher() {
                     onClick={() => switchToBranch(b)}
                     onContextMenu={(e) => {
                       e.preventDefault()
+                      e.stopPropagation()
                       branchContextMenu(b)
                     }}
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-accent"
@@ -221,18 +281,6 @@ function WorktreeSwitcher() {
               <Plus className="h-3.5 w-3.5" />
               <span>New branch…</span>
             </button>
-            {currentBranch && (
-              <button
-                onClick={() => {
-                  setOpen(false)
-                  set({ dialog: { kind: "renameBranch", from: currentBranch } })
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span className="truncate">Rename {currentBranch}…</span>
-              </button>
-            )}
             <button
               onClick={() => {
                 setOpen(false)

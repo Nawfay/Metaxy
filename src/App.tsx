@@ -1,6 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useEffect } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import markWireframeDark from "@/assets/mark-wireframe-dark.svg"
+import markWireframeLight from "@/assets/mark-wireframe-light.svg"
 import { Dialogs } from "@/components/Dialogs"
 import { EditorArea } from "@/components/EditorArea"
 import { SessionArea } from "@/components/SessionArea"
@@ -61,6 +63,7 @@ function Workspace() {
   const editorOpen = useStore((s) => s.editorOpen)
   const terminalOpen = useStore((s) => s.terminalOpen)
   const terminalDock = useStore((s) => s.terminalDock)
+  const dark = useStore((s) => s.dark)
 
   return (
     <div className="flex h-full flex-col">
@@ -69,21 +72,29 @@ function Workspace() {
         <SidebarColumn />
         <div className="min-w-0 flex-1">
           {!editorOpen && !terminalOpen ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-              <p>Both editor and terminal are hidden.</p>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => set({ editorOpen: true })}
-                  className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
-                >
-                  Show Editor
-                </button>
-                <button
-                  onClick={() => set({ terminalOpen: true })}
-                  className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
-                >
-                  Show Terminal
-                </button>
+            <div className="flex h-full flex-col items-center justify-center gap-5 px-6 select-none text-sm text-muted-foreground">
+              <img
+                src={dark ? markWireframeDark : markWireframeLight}
+                alt=""
+                draggable={false}
+                className="pointer-events-none h-44 w-44 opacity-[0.07] dark:opacity-[0.09]"
+              />
+              <div className="flex flex-col items-center gap-3">
+                <p className="text-xs text-muted-foreground/70">Both editor and terminal are hidden.</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => set({ editorOpen: true })}
+                    className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
+                  >
+                    Show Editor
+                  </button>
+                  <button
+                    onClick={() => set({ terminalOpen: true })}
+                    className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
+                  >
+                    Show Terminal
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
