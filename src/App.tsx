@@ -1,0 +1,164 @@
+import { getCurrentWindow } from "@tauri-apps/api/window"
+import { useEffect } from "react"
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { Dialogs } from "@/components/Dialogs"
+import { EditorArea } from "@/components/EditorArea"
+import { SessionArea } from "@/components/SessionArea"
+import { SettingsView } from "@/components/SettingsView"
+import { SidebarColumn } from "@/components/Sidebar"
+import { Toast } from "@/components/Toast"
+import { TopBar } from "@/components/TopBar"
+import { Welcome } from "@/components/Welcome"
+import { editor } from "@/editor/controller"
+import { api } from "@/lib/api"
+import { installMenu } from "@/menu"
+import { get, set, toast, useStore } from "@/store"
+import { applyTerminalPrefs, killAll, onOpenFile, setTerminalTheme } from "@/terminal/sessions"
+import { checkForUpdates } from "@/updater"
+import { onFsChanged, openFile, openRepo, refreshGit, refreshGitSoon, setActive } from "@/workspace"
+
+let started = false
+
+/** Runs once per window: menu, event wiring, and opening whatever this window was launched for. */
+async function start() {
+  if (started) return
+  started = true
+  void installMenu()
+  onOpenFile((path, line) => void openFile(path, line))
+  void api.onFsChanged((paths) => void onFsChanged(paths))
+  void api.onGitChanged(() => refreshGitSoon(150))
+  void api.onOpenPath(async (path) => {
+    const info = await api.repoOpen(path).catch(() => null)
+    if (info && info.root === get().repo?.root) setActive(info.active)
+  })
+
+  const win = getCurrentWindow()
+  void win.onFocusChanged(({ payload: focused }) => {
+    if (focused) {
+      if (get().repo) void refreshGit()
+    } else void editor.flush()
+  })
+  void win.onCloseRequested(async () => {
+    await editor.flush()
+    killAll()
+  })
+
+  try {
+    const { path, restore } = await api.startup()
+    if (path) await openRepo(path)
+    else if (restore.length) {
+      await openRepo(restore[0])
+      for (const p of restore.slice(1)) await api.newWindow(p)
+    }
+  } catch (e) {
+    toast(String(e), { error: true })
+  }
+
+  setTimeout(() => void checkForUpdates(false), 3000)
+}
+
+function Workspace() {
+  const editorOpen = useStore((s) => s.editorOpen)
+  const terminalOpen = useStore((s) => s.terminalOpen)
+  const terminalDock = useStore((s) => s.terminalDock)
+
+  return (
+    <div className="flex h-full flex-col">
+      <TopBar />
+      <div className="flex min-h-0 flex-1">
+        <SidebarColumn />
+        <div className="min-w-0 flex-1">
+          {!editorOpen && !terminalOpen ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+              <p>Both editor and terminal are hidden.</p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => set({ editorOpen: true })}
+                  className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
+                >
+                  Show Editor
+                </button>
+                <button
+                  onClick={() => set({ terminalOpen: true })}
+                  className="rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
+                >
+                  Show Terminal
+                </button>
+              </div>
+            </div>
+          ) : (
+            <PanelGroup
+              key={terminalDock}
+              direction={terminalDock === "bottom" ? "vertical" : "horizontal"}
+              autoSaveId={`metaxy:split:${terminalDock}`}
+            >
+              {editorOpen && (
+                <Panel id="editor" order={1} defaultSize={terminalOpen ? (terminalDock === "bottom" ? 60 : 50) : 100} minSize={20}>
+                  <EditorArea />
+                </Panel>
+              )}
+              {editorOpen && terminalOpen && <PanelResizeHandle />}
+              {terminalOpen && (
+                <Panel id="terminals" order={2} defaultSize={editorOpen ? (terminalDock === "bottom" ? 40 : 50) : 100} minSize={15}>
+                  <SessionArea />
+                </Panel>
+              )}
+            </PanelGroup>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function App() {
+  const hasRepo = useStore((s) => !!s.repo)
+  const settingsOpen = useStore((s) => s.settingsOpen)
+  const dark = useStore((s) => s.dark)
+  const prefs = useStore((s) => s.prefs)
+
+  useEffect(() => {
+    void start()
+  }, [])
+
+  // Suppress WebKit's default context menu ("Reload") everywhere except editable inputs or selected text.
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest("input, textarea, [contenteditable='true'], .cm-content, .xterm")) return
+      const sel = window.getSelection()?.toString() ?? ""
+      if (sel.trim().length > 0) return
+      e.preventDefault()
+    }
+    window.addEventListener("contextmenu", onContextMenu)
+    return () => window.removeEventListener("contextmenu", onContextMenu)
+  }, [])
+
+  useEffect(() => setTerminalTheme(dark), [dark])
+
+  useEffect(() => {
+    editor.applyPrefs(prefs)
+  }, [prefs.editorFontSize, prefs.editorLineHeight, prefs.editorWordWrap, prefs.editorTabSize])
+
+  useEffect(() => {
+    applyTerminalPrefs(prefs)
+  }, [
+    prefs.terminalFontSize,
+    prefs.terminalLineHeight,
+    prefs.terminalCursorBlink,
+    prefs.terminalCursorStyle,
+    prefs.terminalScrollback,
+    prefs.terminalMacOptionIsMeta,
+    prefs.bgTerminalTimeoutMin,
+  ])
+
+  return (
+    <>
+      {hasRepo ? <Workspace /> : <Welcome />}
+      {settingsOpen && <SettingsView />}
+      <Dialogs />
+      <Toast />
+    </>
+  )
+}

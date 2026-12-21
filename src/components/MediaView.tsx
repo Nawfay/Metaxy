@@ -1,0 +1,154 @@
+import { convertFileSrc } from "@tauri-apps/api/core"
+import { ExternalLink, Film, Grid2x2, Maximize2, Minus, Music, Plus } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { Button } from "@/components/ui/button"
+import { api } from "@/lib/api"
+import { basename, cn } from "@/lib/utils"
+import { useStore } from "@/store"
+import { mediaKind } from "./FileIcon"
+
+export function MediaView({ path }: { path: string }) {
+  const kind = mediaKind(path)
+  const tick = useStore((s) => s.treeTick)
+  const [zoom, setZoom] = useState<number | "fit">("fit")
+  const [checker, setChecker] = useState(false)
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setZoom("fit")
+    setDims(null)
+    setFailed(false)
+  }, [path])
+
+  // Cache-bust on fs changes so agent-regenerated PNGs/SVGs/videos refresh live.
+  const src = useMemo(() => `${convertFileSrc(path)}?v=${tick}`, [path, tick])
+
+  if (failed) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
+        <p>This media format can&apos;t be played inline in WebKit.</p>
+        <Button size="sm" variant="outline" onClick={() => void api.openExternal(path)}>
+          <ExternalLink className="!size-3.5" />
+          Open in default app
+        </Button>
+      </div>
+    )
+  }
+
+  if (kind === "video") {
+    return (
+      <div className="relative flex h-full w-full flex-col bg-background">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6">
+          <video
+            key={src}
+            src={src}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget
+              if (v.videoWidth && v.videoHeight) setDims({ w: v.videoWidth, h: v.videoHeight })
+            }}
+            onError={() => setFailed(true)}
+            className="max-h-full max-w-full rounded-lg border bg-black shadow-lg outline-none"
+          />
+        </div>
+        <div className="flex h-8 shrink-0 items-center justify-between border-t px-3 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Film className="h-3 w-3 shrink-0" />
+            <span className="truncate">{basename(path)}</span>
+            {dims && (
+              <span className="font-mono text-muted-foreground/70">
+                · {dims.w} × {dims.h}
+              </span>
+            )}
+          </span>
+          <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
+            <ExternalLink className="!size-3" />
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "audio") {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-4 p-6">
+        <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border bg-muted/20 p-6">
+          <Music className="h-8 w-8 text-muted-foreground/70" />
+          <p className="max-w-full truncate text-sm font-medium text-foreground">{basename(path)}</p>
+          <audio key={src} src={src} controls preload="metadata" onError={() => setFailed(true)} className="mt-1 w-full" />
+        </div>
+      </div>
+    )
+  }
+
+  // Image (PNG, JPG, WebP, GIF, SVG, AVIF, BMP, ICO)
+  const stepZoom = (dir: 1 | -1) => {
+    setZoom((prev) => {
+      const cur = prev === "fit" ? 1 : prev
+      const next = Math.round((cur + dir * 0.25) * 100) / 100
+      return Math.min(4, Math.max(0.25, next))
+    })
+  }
+
+  return (
+    <div className="relative flex h-full w-full flex-col bg-background">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 items-center justify-center overflow-auto p-6",
+          checker && "media-checker",
+        )}
+      >
+        <img
+          key={src}
+          src={src}
+          alt={basename(path)}
+          draggable={false}
+          onLoad={(e) => {
+            const img = e.currentTarget
+            if (img.naturalWidth && img.naturalHeight) setDims({ w: img.naturalWidth, h: img.naturalHeight })
+          }}
+          onError={() => setFailed(true)}
+          style={zoom === "fit" ? undefined : { width: dims ? dims.w * zoom : undefined, maxWidth: "none", maxHeight: "none" }}
+          className={cn(
+            "select-none rounded-md shadow-sm",
+            zoom === "fit" && "max-h-full max-w-full object-contain",
+          )}
+        />
+      </div>
+
+      <div className="flex h-8 shrink-0 items-center justify-between border-t px-3 text-[11px] text-muted-foreground">
+        <span className="truncate font-mono text-muted-foreground/75">
+          {dims ? `${dims.w} × ${dims.h}` : basename(path)}
+        </span>
+        <div className="flex items-center gap-0.5">
+          <Button size="icon-sm" active={checker} title="Toggle transparency grid" onClick={() => setChecker((c) => !c)}>
+            <Grid2x2 className="!size-3" />
+          </Button>
+          <Button size="icon-sm" title="Zoom out" onClick={() => stepZoom(-1)}>
+            <Minus className="!size-3" />
+          </Button>
+          <button
+            type="button"
+            onClick={() => setZoom(zoom === "fit" ? 1 : "fit")}
+            title="Toggle Fit / 100%"
+            className="min-w-[40px] rounded px-1.5 py-0.5 text-center font-mono text-[10.5px] transition-colors hover:bg-accent hover:text-foreground"
+          >
+            {zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`}
+          </button>
+          <Button size="icon-sm" title="Zoom in" onClick={() => stepZoom(1)}>
+            <Plus className="!size-3" />
+          </Button>
+          <Button size="icon-sm" title="Fit to pane" onClick={() => setZoom("fit")}>
+            <Maximize2 className="!size-3" />
+          </Button>
+          <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
+            <ExternalLink className="!size-3" />
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}

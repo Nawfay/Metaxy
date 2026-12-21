@@ -1,0 +1,158 @@
+import { Channel, invoke } from "@tauri-apps/api/core"
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow"
+
+export type RepoInfo = { active: string; root: string; commonDir: string | null; isGit: boolean; name: string }
+export type Entry = { name: string; path: string; dir: boolean; ignored: boolean }
+export type Hit = { path: string; line: number; text: string; start: number; end: number }
+
+export type DiscoveredSession = {
+  agent: string
+  sessionId: string
+  title: string
+  cwd: string
+  updatedAt: number
+}
+
+export type Worktree = {
+  path: string
+  head: string | null
+  branch: string | null
+  detached: boolean
+  locked: boolean
+  prunable: boolean
+  bare: boolean
+  main: boolean
+}
+export type FileStatus = { path: string; orig: string | null; x: string; y: string; conflict: boolean; untracked: boolean }
+export type Operation = { kind: string; step: number | null; total: number | null; onto: string | null }
+export type Status = {
+  branch: string | null
+  head: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  files: FileStatus[]
+  operation: Operation | null
+}
+export type Branch = {
+  name: string
+  remote: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  gone: boolean
+  worktree: string | null
+  oid: string
+  date: number
+  subject: string
+}
+export type Check = { branch: string; ahead: number; behind: number; clean: boolean | null; conflicts: string[]; touched: string[] }
+export type Commit = { hash: string; short: string; subject: string; author: string; date: number; refs: string }
+export type CommitFile = { path: string; status: string; added: number | null; deleted: number | null }
+export type CommitDetails = {
+  hash: string
+  short: string
+  subject: string
+  body: string
+  author: string
+  date: number
+  refs: string
+  parent: string | null
+  files: CommitFile[]
+}
+export type BranchDiff = { base: string | null; files: { path: string; status: string }[] }
+export type OpResult = { message: string; conflicts: boolean; worktree: string | null }
+export type OpEntry = { id: string; ts: number; label: string; safety: boolean; undone: boolean }
+export type NewWorktree = { path: string; branch: string; copied: string[] }
+export type LandStrategy = "merge" | "squash" | "ff"
+
+export const api = {
+  startup: () => invoke<{ path: string | null; restore: string[] }>("startup"),
+  newWindow: (path?: string) => invoke<void>("new_window", { path: path ?? null }),
+  /** True when another window already had this folder and was focused. */
+  focusWindowFor: (path: string) => invoke<boolean>("focus_window_for", { path }),
+  registerRepo: (root: string | null) => invoke<void>("register_repo", { root }),
+  cliStatus: () => invoke<{ installed: boolean; path: string }>("cli_status"),
+  installCli: () => invoke<string>("install_cli"),
+
+  listDir: (dir: string) => invoke<Entry[]>("list_dir", { dir }),
+  listFiles: (root: string) => invoke<string[]>("list_files", { root }),
+  readText: (path: string) => invoke<string>("read_text", { path }),
+  writeText: (path: string, content: string) => invoke<void>("write_text", { path, content }),
+  pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+  resolvePath: (cwd: string, candidate: string) => invoke<string | null>("resolve_path", { cwd, candidate }),
+  createFile: (path: string) => invoke<void>("create_file", { path }),
+  createDir: (path: string) => invoke<void>("create_dir", { path }),
+  renamePath: (from: string, to: string) => invoke<void>("rename_path", { from, to }),
+  duplicatePath: (path: string) => invoke<string>("duplicate_path", { path }),
+  trashPath: (path: string) => invoke<void>("trash_path", { path }),
+  reveal: (path: string) => invoke<void>("reveal", { path }),
+  openExternal: (target: string) => invoke<void>("open_external", { target }),
+  copyText: (text: string) => invoke<void>("copy_text", { text }),
+  notesLoad: (key: string) => invoke<string>("notes_load", { key }),
+  notesSave: (key: string, data: string) => invoke<void>("notes_save", { key, data }),
+  searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean, limit = 2000) =>
+    invoke<{ hits: Hit[]; truncated: boolean }>("search_text", { root, query, regex, caseSensitive, limit }),
+
+  termSpawn: (cwd: string, command: string | null, cols: number, rows: number, onData: Channel<ArrayBuffer | string>) =>
+    invoke<string>("term_spawn", { cwd, command, cols, rows, onData }),
+  termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),
+  termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
+  termKill: (id: string) => invoke<void>("term_kill", { id }),
+  termForeground: (ids: string[]) => invoke<Record<string, string>>("term_foreground", { ids }),
+  discoverAgentSessions: (roots: string[]) => invoke<DiscoveredSession[]>("discover_agent_sessions", { roots }),
+
+  watch: (roots: string[], gitDir: string | null) => invoke<void>("watch", { roots, gitDir }),
+
+  repoOpen: (path: string) => invoke<RepoInfo>("repo_open", { path }),
+  worktrees: (root: string) => invoke<Worktree[]>("git_worktrees", { root }),
+  status: (path: string) => invoke<Status>("git_status", { path }),
+  branches: (root: string) => invoke<Branch[]>("git_branches", { root }),
+  defaultBranch: (root: string) => invoke<string | null>("git_default_branch", { root }),
+  checks: (root: string, target: string, branches: string[]) => invoke<Check[]>("git_checks", { root, target, branches }),
+  log: (path: string, limit = 30, rev?: string) => invoke<Commit[]>("git_log", { path, rev: rev ?? null, limit }),
+  show: (path: string, rev: string, file: string) => invoke<string | null>("git_show", { path, rev, file }),
+  branchDiff: (path: string, target: string) => invoke<BranchDiff>("git_branch_diff", { path, target }),
+  commitDetails: (path: string, hash: string) => invoke<CommitDetails>("git_commit_details", { path, hash }),
+
+  init: (path: string) => invoke<void>("git_init", { path }),
+  clone: (url: string, parentDir: string, folderName?: string) =>
+    invoke<string>("git_clone", { url, parentDir, folderName: folderName?.trim() || null }),
+  stage: (path: string, files: string[]) => invoke<void>("git_stage", { path, files }),
+  unstage: (path: string, files: string[]) => invoke<void>("git_unstage", { path, files }),
+  commit: (path: string, message: string, all: boolean) => invoke<string>("git_commit", { path, message, all }),
+  discard: (root: string, path: string, files: string[]) => invoke<OpResult>("git_discard", { root, path, files }),
+  discardAll: (root: string, path: string) => invoke<OpResult>("git_discard_all", { root, path }),
+  branchCreate: (root: string, name: string, base: string) => invoke<void>("git_branch_create", { root, name, base }),
+  branchDelete: (root: string, name: string) => invoke<OpResult>("git_branch_delete", { root, name }),
+  branchRename: (root: string, from: string, to: string) => invoke<OpResult>("git_branch_rename", { root, from, to }),
+  switchBranch: (root: string, path: string, branch: string, createFrom?: string) =>
+    invoke<OpResult>("git_switch", { root, path, branch, createFrom: createFrom ?? null }),
+  worktreePath: (root: string, branch: string) => invoke<string>("git_worktree_path", { root, branch }),
+  worktreeAdd: (root: string, branch: string, base: string | null, path: string | null, copy: string[]) =>
+    invoke<NewWorktree>("git_worktree_add", { root, branch, base, path, copy }),
+  worktreeRemove: (root: string, path: string, deleteBranch: boolean) =>
+    invoke<OpResult>("git_worktree_remove", { root, path, deleteBranch }),
+  sync: (root: string, path: string, target: string, rebase: boolean) => invoke<OpResult>("git_sync", { root, path, target, rebase }),
+  land: (root: string, branch: string, target: string, strategy: LandStrategy, message: string | null) =>
+    invoke<OpResult>("git_land", { root, branch, target, strategy, message }),
+  continueOp: (path: string) => invoke<OpResult>("git_continue", { path }),
+  abortOp: (root: string, path: string) => invoke<OpResult>("git_abort", { root, path }),
+  skipOp: (root: string, path: string) => invoke<OpResult>("git_skip", { root, path }),
+  fetch: (path: string) => invoke<string>("git_fetch", { path }),
+  pull: (root: string, path: string) => invoke<OpResult>("git_pull", { root, path }),
+  push: (path: string) => invoke<string>("git_push", { path }),
+  undo: (root: string) => invoke<string>("git_undo", { root }),
+  restoreEntry: (root: string, id: string) => invoke<string>("git_restore_entry", { root, id }),
+  oplog: (root: string) => invoke<OpEntry[]>("git_oplog", { root }),
+  addGitignore: (root: string, path: string, pattern: string, untrack = true) =>
+    invoke<OpResult>("git_add_gitignore", { root, path, pattern, untrack }),
+  applyGitignore: (root: string, path: string) => invoke<OpResult>("git_apply_gitignore", { root, path }),
+  mergeCheck: (root: string, target: string, branch: string) =>
+    invoke<[boolean | null, string[]]>("git_merge_check", { root, target, branch }),
+
+  onOpenPath: (fn: (path: string) => void) => getCurrentWebviewWindow().listen<string>("open-path", (e) => fn(e.payload)),
+  onFsChanged: (fn: (paths: string[]) => void) =>
+    getCurrentWebviewWindow().listen<{ paths: string[] }>("fs-changed", (e) => fn(e.payload.paths)),
+  onGitChanged: (fn: () => void) => getCurrentWebviewWindow().listen("git-changed", () => fn()),
+}
