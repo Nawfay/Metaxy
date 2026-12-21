@@ -1,3 +1,4 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useEffect } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
@@ -13,11 +14,96 @@ import { TopBar } from "@/components/TopBar"
 import { Welcome } from "@/components/Welcome"
 import { editor } from "@/editor/controller"
 import { api } from "@/lib/api"
+import { shellQuote } from "@/lib/clis"
+import { isInternalNativeDrag } from "@/lib/nativeDrag"
+import { basename, dirname, plural } from "@/lib/utils"
 import { installMenu } from "@/menu"
-import { get, set, toast, useStore } from "@/store"
-import { applyTerminalPrefs, killAll, onOpenFile, setTerminalTheme } from "@/terminal/sessions"
+import { get, set, toast, useStore, type OsDropTarget } from "@/store"
+import { applyTerminalPrefs, killAll, onOpenFile, pasteInto, setTerminalTheme } from "@/terminal/sessions"
 import { checkForUpdates } from "@/updater"
 import { onFsChanged, openFile, openRepo, refreshGit, refreshGitSoon, setActive } from "@/workspace"
+
+function hitTestDropTarget(pos: { x: number; y: number }): OsDropTarget {
+  if (!get().repo) return { kind: "home" }
+  const dpr = window.devicePixelRatio || 1
+  const x = pos.x / dpr
+  const y = pos.y / dpr
+  const els = document.elementsFromPoint(x, y)
+  for (const el of els) {
+    if (!(el instanceof HTMLElement)) continue
+    if (el.dataset.dropDir) return { kind: "dir", dir: el.dataset.dropDir }
+    if (el.dataset.dropZone === "terminal") return { kind: "terminal" }
+    if (el.dataset.dropZone === "editor") return { kind: "editor" }
+  }
+  return null
+}
+
+async function handleOsDrop(paths: string[], target: OsDropTarget) {
+  if (!paths.length) return
+  const fromInside = isInternalNativeDrag(paths)
+
+  if (!get().repo || target?.kind === "home") {
+    if (fromInside) return
+    await openRepo(paths[0]).catch((e) => toast(String(e), { error: true }))
+    return
+  }
+
+  if (target?.kind === "terminal") {
+    const id = get().activeSession
+    const quoted = paths.map(shellQuote).join(" ") + " "
+    if (id && pasteInto(id, quoted)) {
+      toast(paths.length === 1 ? `pasted ${basename(paths[0])} into terminal` : `pasted ${paths.length} paths into terminal`)
+    } else {
+      toast("open a running terminal tab to drop paths into it")
+    }
+    return
+  }
+
+  if (target?.kind === "dir") {
+    if (fromInside) {
+      // Moving a file dragged out of Metaxy back onto another folder inside the FileTree
+      const movedDirs = new Set<string>([target.dir])
+      let moved = 0
+      for (const p of paths) {
+        const oldParent = dirname(p)
+        if (oldParent === target.dir || target.dir === p || target.dir.startsWith(p + "/")) continue
+        const dest = `${target.dir}/${basename(p)}`
+        if (await api.pathExists(dest)) {
+          toast(`${basename(dest)} already exists in ${basename(target.dir)}`, { error: true })
+          continue
+        }
+        await editor.flush()
+        await api.renamePath(p, dest)
+        editor.renamed(p, dest)
+        movedDirs.add(oldParent)
+        moved++
+      }
+      if (moved > 0) {
+        set((s) => ({ dirtyDirs: [...movedDirs], treeTick: s.treeTick + 1 }))
+        refreshGitSoon(150)
+      }
+      return
+    }
+    try {
+      const created = await api.copyInto(paths, target.dir)
+      if (created.length > 0) {
+        set((s) => ({ dirtyDirs: [target.dir], treeTick: s.treeTick + 1 }))
+        refreshGitSoon(150)
+        toast(`copied ${plural(created.length, "item")} into ${basename(target.dir)}`)
+      }
+    } catch (e) {
+      toast(String(e), { error: true })
+    }
+    return
+  }
+
+  if (target?.kind === "editor") {
+    for (const p of paths) {
+      await openFile(p).catch(() => {})
+    }
+    return
+  }
+}
 
 let started = false
 
@@ -32,6 +118,22 @@ async function start() {
   void api.onOpenPath(async (path) => {
     const info = await api.repoOpen(path).catch(() => null)
     if (info && info.root === get().repo?.root) setActive(info.active)
+  })
+  void getCurrentWebview().onDragDropEvent((event) => {
+    const payload = event.payload
+    if (payload.type === "enter" || payload.type === "over") {
+      const next = hitTestDropTarget(payload.position)
+      const prev = get().osDropTarget
+      if (prev?.kind !== next?.kind || (prev?.kind === "dir" && next?.kind === "dir" && prev.dir !== next.dir)) {
+        set({ osDropTarget: next })
+      }
+    } else if (payload.type === "leave") {
+      if (get().osDropTarget !== null) set({ osDropTarget: null })
+    } else if (payload.type === "drop") {
+      const target = hitTestDropTarget(payload.position)
+      set({ osDropTarget: null })
+      void handleOsDrop(payload.paths, target)
+    }
   })
 
   const win = getCurrentWindow()

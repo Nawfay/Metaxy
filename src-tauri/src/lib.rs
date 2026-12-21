@@ -35,6 +35,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_drag::init())
         .plugin(tauri_plugin_process::init());
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -63,9 +64,11 @@ pub fn run() {
             files::create_dir,
             files::rename_path,
             files::duplicate_path,
+            files::copy_into,
             files::trash_path,
             files::reveal,
             files::open_external,
+            files::video_thumbnail,
             files::copy_text,
             files::notes_load,
             files::notes_save,

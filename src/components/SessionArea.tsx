@@ -743,6 +743,7 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
 export function SessionArea() {
   const sessions = useStore((s) => s.sessions)
   const activeId = useStore((s) => s.activeSession)
+  const osDropTerminal = useStore((s) => s.osDropTarget?.kind === "terminal")
   const keybinds = useKeybinds()
   const dock = useStore((s) => s.terminalDock)
   const isGit = useStore((s) => !!s.repo?.isGit)
@@ -918,7 +919,17 @@ export function SessionArea() {
 
       {linkingSession && !linkingSession.draft && <LinkSessionBar s={linkingSession} onDone={() => setLinkingId(null)} />}
 
-      <div className="relative min-h-0 flex-1">
+      <div
+        data-drop-zone="terminal"
+        className={cn("relative min-h-0 flex-1", osDropTerminal && "ring-2 ring-inset ring-foreground/35")}
+      >
+        {osDropTerminal && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center">
+            <span className="rounded-md border bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-lg">
+              Drop to paste file path into terminal
+            </span>
+          </div>
+        )}
         {sessions.length === 0 && <SessionLauncher />}
         {active?.draft && <SessionLauncher draftTab={active} />}
         {active && !active.draft && !live && <Sleeping s={active} />}

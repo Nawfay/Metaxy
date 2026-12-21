@@ -4,6 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
+import { startNativeFileDrag } from "@/lib/nativeDrag"
 import { matchesHiddenPattern } from "@/lib/settings"
 import { basename, cn, dirname, relative, storage } from "@/lib/utils"
 import { get, set, toast, updatePrefs, useStore } from "@/store"
@@ -69,6 +70,7 @@ export function FileTree() {
   const [drag, setDrag] = useState<ActiveDrag | null>(null)
   const [dropDir, setDropDir] = useState<string | null>(null)
 
+  const treeRef = useRef<HTMLDivElement>(null)
   const suppressClickRef = useRef(false)
   const expandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -289,6 +291,30 @@ export function FileTree() {
         suppressClickRef.current = true
         document.body.style.userSelect = "none"
       }
+
+      // Hand off seamlessly to a real macOS/OS native file drag once the cursor leaves the FileTree
+      // or reaches the window edge (or Option/Alt is held), so files drop straight into Firefox, Slack, Finder, or Terminal.
+      const treeRect = treeRef.current?.getBoundingClientRect()
+      const leftTree =
+        treeRect != null &&
+        (ev.clientX < treeRect.left + 8 ||
+          ev.clientX > treeRect.right - 2 ||
+          ev.clientY < treeRect.top + 4 ||
+          ev.clientY > treeRect.bottom - 4)
+      const nearWindowEdge =
+        ev.clientX <= 12 ||
+        ev.clientX >= window.innerWidth - 12 ||
+        ev.clientY <= 12 ||
+        ev.clientY >= window.innerHeight - 12
+      if (leftTree || nearWindowEdge || ev.altKey) {
+        cleanup()
+        setTimeout(() => {
+          suppressClickRef.current = false
+        }, 0)
+        void startNativeFileDrag([item.path], basename(item.path), item.isDir)
+        return
+      }
+
       setDrag({ ...item, x: ev.clientX, y: ev.clientY })
       const hit = findTarget(ev.clientX, ev.clientY)
       if (hit.dir !== currentDrop) {
@@ -327,6 +353,8 @@ export function FileTree() {
 
   const isGit = useStore((s) => !!s.repo?.isGit)
   const hiddenPatterns = useStore((s) => s.prefs.hiddenPatterns)
+  const osDropDir = useStore((s) => (s.osDropTarget?.kind === "dir" ? s.osDropTarget.dir : null))
+  const activeDropDir = dropDir ?? osDropDir
 
   const duplicate = async (e: Entry) => {
     try {
@@ -444,7 +472,7 @@ export function FileTree() {
           const letter = status.map.get(rel)
           const open = expanded.has(e.path)
           const isDraggingThis = drag?.path === e.path
-          const isDropTarget = e.dir && drag !== null && dropDir === e.path
+          const isDropTarget = e.dir && activeDropDir === e.path
           return (
             <div key={e.path}>
               <button
@@ -495,10 +523,11 @@ export function FileTree() {
     <div className="flex h-full flex-col">
       <PanelHeader title={basename(root)} />
       <div
+        ref={treeRef}
         data-drop-dir={root}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto px-1.5 pb-4 transition-colors",
-          drag && dropDir === root && "bg-accent/35 ring-1 ring-inset ring-foreground/25",
+          activeDropDir === root && "bg-accent/35 ring-1 ring-inset ring-foreground/25",
         )}
         onContextMenu={(e) => {
           if (e.target !== e.currentTarget) return

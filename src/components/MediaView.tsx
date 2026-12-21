@@ -7,26 +7,58 @@ import { basename, cn } from "@/lib/utils"
 import { useStore } from "@/store"
 import { mediaKind } from "./FileIcon"
 
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return ""
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${m}:${String(s).padStart(2, "0")}`
+}
+
 export function MediaView({ path }: { path: string }) {
   const kind = mediaKind(path)
   const tick = useStore((s) => s.treeTick)
   const [zoom, setZoom] = useState<number | "fit">("fit")
   const [checker, setChecker] = useState(false)
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [duration, setDuration] = useState<number | null>(null)
+  const [poster, setPoster] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     setZoom("fit")
     setDims(null)
+    setDuration(null)
+    setPoster(null)
     setFailed(false)
   }, [path])
+
+  useEffect(() => {
+    if (kind !== "video") return
+    let alive = true
+    void api
+      .videoThumbnail(path)
+      .then((thumb) => {
+        if (alive && thumb) setPoster(convertFileSrc(thumb))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [path, kind, tick])
 
   // Cache-bust on fs changes so agent-regenerated PNGs/SVGs/videos refresh live.
   const src = useMemo(() => `${convertFileSrc(path)}?v=${tick}`, [path, tick])
 
   if (failed) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+        {poster && (
+          <img
+            src={poster}
+            alt={basename(path)}
+            className="max-h-[60%] max-w-full rounded-lg border object-contain shadow-lg"
+          />
+        )}
         <p>This media format can&apos;t be played inline in WebKit.</p>
         <Button size="sm" variant="outline" onClick={() => void api.openExternal(path)}>
           <ExternalLink className="!size-3.5" />
@@ -42,13 +74,15 @@ export function MediaView({ path }: { path: string }) {
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6">
           <video
             key={src}
-            src={src}
+            src={`${src}#t=0.001`}
+            poster={poster ?? undefined}
             controls
             playsInline
-            preload="metadata"
+            preload="auto"
             onLoadedMetadata={(e) => {
               const v = e.currentTarget
               if (v.videoWidth && v.videoHeight) setDims({ w: v.videoWidth, h: v.videoHeight })
+              if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration)
             }}
             onError={() => setFailed(true)}
             className="max-h-full max-w-full rounded-lg border bg-black shadow-lg outline-none"
@@ -62,6 +96,9 @@ export function MediaView({ path }: { path: string }) {
               <span className="font-mono text-muted-foreground/70">
                 · {dims.w} × {dims.h}
               </span>
+            )}
+            {duration !== null && (
+              <span className="font-mono text-muted-foreground/70">· {formatDuration(duration)}</span>
             )}
           </span>
           <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>

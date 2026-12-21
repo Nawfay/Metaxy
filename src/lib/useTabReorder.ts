@@ -11,7 +11,11 @@ export type TabDrag = {
  * Pointer-based horizontal tab drag-to-reorder.
  * Works reliably inside Tauri WKWebView where HTML5 `draggable` is intercepted.
  */
-export function useTabReorder(containerRef: React.RefObject<HTMLElement | null>, onMove: (fromIndex: number, toIndex: number) => void) {
+export function useTabReorder(
+  containerRef: React.RefObject<HTMLElement | null>,
+  onMove: (fromIndex: number, toIndex: number) => void,
+  onDragOut?: (fromIndex: number) => void,
+) {
   const [drag, setDrag] = useState<TabDrag | null>(null)
   const [insertIndex, setInsertIndex] = useState<number | null>(null)
   const suppressClickRef = useRef(false)
@@ -66,6 +70,25 @@ export function useTabReorder(containerRef: React.RefObject<HTMLElement | null>,
         suppressClickRef.current = true
         document.body.style.userSelect = "none"
       }
+
+      if (onDragOut) {
+        const rect = containerRef.current?.getBoundingClientRect()
+        const outsideBarY = rect ? ev.clientY < rect.top - 24 || ev.clientY > rect.bottom + 32 : Math.abs(ev.clientY - startY) > 36
+        const nearEdge =
+          ev.clientX <= 10 ||
+          ev.clientX >= window.innerWidth - 10 ||
+          ev.clientY <= 10 ||
+          ev.clientY >= window.innerHeight - 10
+        if (outsideBarY || nearEdge) {
+          cleanup()
+          setTimeout(() => {
+            suppressClickRef.current = false
+          }, 0)
+          onDragOut(fromIndex)
+          return
+        }
+      }
+
       setDrag({ fromIndex, label, x: ev.clientX, y: ev.clientY })
       const slot = computeInsert(ev.clientX)
       latestInsert = slot

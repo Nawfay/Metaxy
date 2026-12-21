@@ -97,6 +97,13 @@ export type CommitPreview = {
 
 export type Toast = { id: number; message: string; error?: boolean; action?: { label: string; run: () => void } }
 
+export type OsDropTarget =
+  | { kind: "dir"; dir: string }
+  | { kind: "terminal" }
+  | { kind: "editor" }
+  | { kind: "home" }
+  | null
+
 export type State = {
   dark: boolean
   repo: RepoInfo | null
@@ -137,6 +144,7 @@ export type State = {
   noteDraft: NoteDraft | null
   dialog: Dialog
   toast: Toast | null
+  osDropTarget: OsDropTarget
   /** Bumped to make panels re-focus their main input. */
   focusTick: { commit: number; search: number }
   treeTick: number
@@ -183,6 +191,7 @@ export const useStore = create<State>(() => ({
   noteDraft: null,
   dialog: null,
   toast: null,
+  osDropTarget: null,
   focusTick: { commit: 0, search: 0 },
   treeTick: 0,
   dirtyDirs: [],

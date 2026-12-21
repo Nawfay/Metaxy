@@ -1,10 +1,13 @@
-use crate::tools::blocking;
+use crate::tools::{self, blocking};
 use ignore::WalkBuilder;
 use serde::Serialize;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Manager};
 
 const MAX_TEXT: u64 = 8 * 1024 * 1024;
@@ -217,6 +220,59 @@ pub async fn duplicate_path(path: String) -> Result<String, String> {
     .await
 }
 
+/// Copies one or more external files/folders into `dest_dir` (auto-disambiguating collisions).
+#[tauri::command]
+pub async fn copy_into(sources: Vec<String>, dest_dir: String) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let target_dir = PathBuf::from(&dest_dir);
+        if !target_dir.is_dir() {
+            return Err("destination folder doesn't exist".into());
+        }
+        let target_canon = fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
+        let mut created = Vec::new();
+
+        for raw in sources {
+            let src = PathBuf::from(&raw);
+            if !src.exists() {
+                continue;
+            }
+            let src_canon = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+            let is_dir = src.is_dir();
+            if is_dir && (target_canon == src_canon || target_canon.starts_with(&src_canon)) {
+                return Err("can't copy a folder into itself".into());
+            }
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let mut dest = target_dir.join(&name);
+            if dest.exists() {
+                let (stem, ext) = if !is_dir {
+                    match name.rfind('.') {
+                        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+                        _ => (name.clone(), String::new()),
+                    }
+                } else {
+                    (name.clone(), String::new())
+                };
+                let mut n = 2u32;
+                dest = target_dir.join(format!("{stem} copy{ext}"));
+                while dest.exists() {
+                    dest = target_dir.join(format!("{stem} copy {n}{ext}"));
+                    n += 1;
+                }
+            }
+            if is_dir {
+                copy_dir_recursive(&src, &dest)?;
+            } else {
+                fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+            }
+            created.push(dest.to_string_lossy().into_owned());
+        }
+        Ok(created)
+    })
+    .await
+}
+
 /// Moves to the macOS Trash so deletes are recoverable.
 #[tauri::command]
 pub fn trash_path(path: String) -> Result<(), String> {
@@ -238,6 +294,83 @@ pub fn reveal(path: String) -> Result<(), String> {
 pub fn open_external(target: String) -> Result<(), String> {
     Command::new("open").arg(&target).spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Generates (and caches) a PNG poster thumbnail for a video using macOS QuickLook (`qlmanage`)
+/// with an `ffmpeg` fallback for codecs QuickLook doesn't support (e.g. WebM, MKV, OpenCV mp4v).
+#[tauri::command]
+pub async fn video_thumbnail(path: String) -> Result<Option<String>, String> {
+    blocking(move || {
+        let src = PathBuf::from(&path);
+        let Ok(meta) = fs::metadata(&src) else {
+            return Ok(None);
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut hasher = DefaultHasher::new();
+        path.hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        mtime.hash(&mut hasher);
+        let key = format!("{:016x}", hasher.finish());
+
+        let cache_dir = std::env::temp_dir().join("metaxy-thumbs");
+        let _ = fs::create_dir_all(&cache_dir);
+        let dest = cache_dir.join(format!("{key}.png"));
+        if dest.is_file() {
+            return Ok(Some(dest.to_string_lossy().into_owned()));
+        }
+
+        // 1. Try macOS built-in QuickLook (`qlmanage -t -s 1024 -o <work_dir> <src>`)
+        let work_dir = cache_dir.join(format!("work-{key}"));
+        let _ = fs::create_dir_all(&work_dir);
+        if let Ok(out) = Command::new("/usr/bin/qlmanage")
+            .args(["-t", "-s", "1024", "-o"])
+            .arg(&work_dir)
+            .arg(&src)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(entries) = fs::read_dir(&work_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|e| e.to_str()) == Some("png") && fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
+                            let _ = fs::rename(&p, &dest);
+                            let _ = fs::remove_dir_all(&work_dir);
+                            if dest.is_file() {
+                                return Ok(Some(dest.to_string_lossy().into_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&work_dir);
+
+        // 2. Fallback to `ffmpeg` (handles WebM, MKV, OpenCV mp4v, etc.)
+        for ts in ["0.1", "0"] {
+            let ok = Command::new("ffmpeg")
+                .args(["-y", "-loglevel", "error", "-ss", ts, "-i"])
+                .arg(&src)
+                .args(["-frames:v", "1", "-vf", "scale='min(1280,iw)':-2"])
+                .arg(&dest)
+                .env("PATH", tools::search_path())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok && fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
+                return Ok(Some(dest.to_string_lossy().into_owned()));
+            }
+            let _ = fs::remove_file(&dest);
+        }
+
+        Ok(None)
+    })
+    .await
 }
 
 #[tauri::command]

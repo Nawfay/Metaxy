@@ -287,6 +287,7 @@ export function Welcome() {
   const [error, setError] = useState<string | null>(null)
   const dark = useStore((s) => s.dark)
   const liveSessions = useStore((s) => s.liveSessions)
+  const osDropHome = useStore((s) => s.osDropTarget?.kind === "home")
   const keybinds = useKeybinds()
 
   const run = async (fn: () => Promise<void>) => {
@@ -312,7 +313,14 @@ export function Welcome() {
     })
 
   return (
-    <div className="flex h-full flex-col">
+    <div className={cn("relative flex h-full flex-col", osDropHome && "ring-2 ring-inset ring-foreground/35")}>
+      {osDropHome && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-background/70 backdrop-blur-[2px]">
+          <div className="rounded-xl border bg-background px-5 py-3 text-sm font-medium text-foreground shadow-xl">
+            Drop folder to open in Metaxy
+          </div>
+        </div>
+      )}
       <div data-tauri-drag-region className="flex h-11 shrink-0 items-center justify-end gap-1 px-3">
         <Button
           size="icon"

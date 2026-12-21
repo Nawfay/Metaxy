@@ -13,6 +13,7 @@ import { editor } from "@/editor/controller"
 import { editorTheme } from "@/editor/theme"
 import { api } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
+import { startNativeFileDrag } from "@/lib/nativeDrag"
 import type { PreviewMode } from "@/lib/settings"
 import { useTabReorder } from "@/lib/useTabReorder"
 import { basename, cn, mod, plural, relative } from "@/lib/utils"
@@ -44,7 +45,10 @@ function Tabs({
   const isGit = useStore((s) => !!s.repo?.isGit)
   const tabsRef = useRef<HTMLDivElement>(null)
 
-  const { drag, insertIndex, suppressClickRef, startDrag } = useTabReorder(tabsRef, moveFile)
+  const { drag, insertIndex, suppressClickRef, startDrag } = useTabReorder(tabsRef, moveFile, (fromIndex) => {
+    const filePath = useStore.getState().files[fromIndex]
+    if (filePath) void startNativeFileDrag([filePath], basename(filePath), false)
+  })
 
   return (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
@@ -359,6 +363,7 @@ export function EditorArea() {
   const host = useRef<HTMLDivElement>(null)
   const current = useStore((s) => s.current)
   const dark = useStore((s) => s.dark)
+  const osDropEditor = useStore((s) => s.osDropTarget?.kind === "editor")
   const commitPreview = useStore((s) => s.commitPreview)
   const error = useStore((s) => (s.current ? s.fileErrors[s.current] : undefined))
   const hasDiff = useStore((s) => (s.current ? !!s.diffs[s.current] : false))
@@ -399,7 +404,20 @@ export function EditorArea() {
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-col bg-background">
+    <div
+      data-drop-zone="editor"
+      className={cn(
+        "relative flex h-full min-w-0 flex-col bg-background",
+        osDropEditor && "ring-2 ring-inset ring-foreground/30",
+      )}
+    >
+      {osDropEditor && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center">
+          <span className="rounded-md border bg-background/95 px-2.5 py-1 text-xs text-foreground shadow-lg">
+            Drop to open in editor
+          </span>
+        </div>
+      )}
       <Tabs
         previewKind={previewKind}
         previewMode={previewMode}

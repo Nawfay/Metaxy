@@ -9,6 +9,7 @@
     "core:window:allow-destroy",
     "core:window:allow-set-focus",
     "dialog:default",
+    "drag:default",
     "updater:default",
     "process:allow-restart"
   ]
