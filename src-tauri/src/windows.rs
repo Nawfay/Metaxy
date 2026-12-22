@@ -208,6 +208,64 @@ pub struct CliStatus {
     pub path: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmResult {
+    pub confirmed: bool,
+    pub suppress: bool,
+}
+
+/// Shows a native macOS `NSAlert` with a native "Don't ask again" checkbox (`showsSuppressionButton`).
+#[tauri::command]
+pub async fn confirm_with_suppress(
+    app: AppHandle,
+    title: String,
+    message: String,
+    ok_label: String,
+    cancel_label: String,
+    suppress_label: String,
+) -> Result<ConfirmResult, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSControlStateValueOn};
+        use objc2_foundation::{MainThreadMarker, NSString};
+
+        let (tx, rx) = std::sync::mpsc::channel::<ConfirmResult>();
+        app.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                let _ = tx.send(ConfirmResult { confirmed: false, suppress: false });
+                return;
+            };
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Warning);
+            alert.setMessageText(&NSString::from_str(&title));
+            alert.setInformativeText(&NSString::from_str(&message));
+            alert.addButtonWithTitle(&NSString::from_str(&ok_label));
+            alert.addButtonWithTitle(&NSString::from_str(&cancel_label));
+            alert.setShowsSuppressionButton(true);
+            if let Some(btn) = alert.suppressionButton() {
+                btn.setTitle(&NSString::from_str(&suppress_label));
+            }
+            let response = alert.runModal();
+            let confirmed = response == NSAlertFirstButtonReturn;
+            let suppress = alert
+                .suppressionButton()
+                .map(|b| b.state() == NSControlStateValueOn)
+                .unwrap_or(false);
+            let _ = tx.send(ConfirmResult { confirmed, suppress });
+        })
+        .map_err(|e| e.to_string())?;
+
+        return crate::tools::blocking(move || rx.recv().map_err(|e| e.to_string())).await;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, title, message, ok_label, cancel_label, suppress_label);
+        Ok(ConfirmResult { confirmed: true, suppress: false })
+    }
+}
+
 fn mxy_link_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME not set")?;
     Ok(PathBuf::from(home).join(".local/bin/mxy"))

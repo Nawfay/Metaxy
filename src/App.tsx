@@ -167,6 +167,12 @@ function Workspace() {
   const terminalDock = useStore((s) => s.terminalDock)
   const dark = useStore((s) => s.dark)
 
+  // Discrete panel toggles (⌘E, ⌘J, dock flip) settle immediately — snap terminal size on the next frame instead of waiting 170ms.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => window.dispatchEvent(new Event("metaxy:layout-settled")))
+    return () => cancelAnimationFrame(id)
+  }, [editorOpen, terminalOpen, terminalDock])
+
   return (
     <div className="flex h-full flex-col">
       <TopBar />
@@ -210,7 +216,13 @@ function Workspace() {
                   <EditorArea />
                 </Panel>
               )}
-              {editorOpen && terminalOpen && <PanelResizeHandle />}
+              {editorOpen && terminalOpen && (
+                <PanelResizeHandle
+                  onDragging={(dragging) => {
+                    if (!dragging) window.dispatchEvent(new Event("metaxy:layout-settled"))
+                  }}
+                />
+              )}
               {terminalOpen && (
                 <Panel id="terminals" order={2} defaultSize={editorOpen ? (terminalDock === "bottom" ? 40 : 50) : 100} minSize={15}>
                   <SessionArea />

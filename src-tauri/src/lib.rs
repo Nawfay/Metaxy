@@ -54,6 +54,7 @@ pub fn run() {
             windows::register_repo,
             windows::cli_status,
             windows::install_cli,
+            windows::confirm_with_suppress,
             files::list_dir,
             files::list_files,
             files::read_text,

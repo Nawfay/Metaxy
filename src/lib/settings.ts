@@ -24,6 +24,7 @@ export type Prefs = {
 
   // General / lifecycle
   confirmCloseRunning: boolean
+  confirmTrash: boolean
   /** Minutes to keep another project's terminals alive after switching repos. -1 = forever, 0 = kill immediately. Always infinite while on Home. */
   bgTerminalTimeoutMin: number
   /** Folder/file names or glob patterns (e.g. "__pycache__", "*.pyc") never shown in the file tree or quick open. */
@@ -55,6 +56,7 @@ export const DEFAULT_PREFS: Prefs = {
   terminalMacOptionIsMeta: false,
 
   confirmCloseRunning: true,
+  confirmTrash: true,
   bgTerminalTimeoutMin: 30,
   hiddenPatterns: DEFAULT_HIDDEN_PATTERNS,
 }

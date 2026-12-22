@@ -378,6 +378,12 @@ export function SettingsView() {
                     checked={prefs.confirmCloseRunning}
                     onChange={(next) => updatePrefs({ confirmCloseRunning: next })}
                   />
+                  <ToggleRow
+                    label="Confirm before moving files to Trash"
+                    description="Ask for confirmation before moving a file or folder to the Trash from the file tree."
+                    checked={prefs.confirmTrash}
+                    onChange={(next) => updatePrefs({ confirmTrash: next })}
+                  />
                   <ControlRow
                     label="Shell command (mxy)"
                     description="Install `mxy` into ~/.local/bin so you can open folders from any terminal with `mxy .`."

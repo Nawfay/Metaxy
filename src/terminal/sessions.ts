@@ -25,6 +25,9 @@ type Live = {
   fg?: string
   busy?: boolean
   unseen?: boolean
+  masking?: boolean
+  revealTimer?: ReturnType<typeof setTimeout>
+  safetyTimer?: ReturnType<typeof setTimeout>
   dispose: () => void
 }
 
@@ -340,8 +343,16 @@ async function attach(session: Session, command: string | null) {
       return
     }
     const bytes = new Uint8Array(msg)
-    if (sink) sink.write(bytes)
-    else pending.push(bytes)
+    const entry = live.get(session.id)
+    if (sink) {
+      if (entry?.masking) {
+        sink.write(bytes, () => scheduleReveal(entry, 32))
+      } else {
+        sink.write(bytes)
+      }
+    } else {
+      pending.push(bytes)
+    }
     noteActivity(session.id)
   }
   const initCols = lastKnownDims.cols
@@ -391,6 +402,10 @@ async function attach(session: Session, command: string | null) {
       onData.dispose()
       onSel.dispose()
       const entry = live.get(session.id)
+      if (entry) {
+        clearTimeout(entry.revealTimer)
+        clearTimeout(entry.safetyTimer)
+      }
       try {
         entry?.gl?.dispose()
       } catch {}
@@ -785,10 +800,38 @@ export function setTerminalTheme(dark: boolean) {
   for (const l of live.values()) l.term.options.theme = theme
 }
 
+function revealTerminal(l: Live) {
+  clearTimeout(l.revealTimer)
+  clearTimeout(l.safetyTimer)
+  l.revealTimer = undefined
+  l.safetyTimer = undefined
+  if (!l.masking) return
+  l.masking = false
+  l.el.style.transition = "opacity 85ms ease-out"
+  l.el.style.opacity = "1"
+}
+
+function scheduleReveal(l: Live, delayMs: number) {
+  clearTimeout(l.revealTimer)
+  l.revealTimer = setTimeout(() => revealTerminal(l), delayMs)
+}
+
 function syncFitAndResize(l: Live) {
   const proposed = l.fit.proposeDimensions()
   if (!proposed || proposed.cols < 20 || proposed.rows < 4) return
   if (proposed.cols === l.lastCols && proposed.rows === l.lastRows) return
+
+  // When a full-screen/inline TUI (AGY, Claude Code, Codex, vim, etc.) is running, mask the
+  // transient xterm reflow + SIGWINCH clear-and-redraw flash until the TUI's fresh frame lands.
+  if (l.fg && l.el.isConnected) {
+    l.masking = true
+    l.el.style.transition = "none"
+    l.el.style.opacity = "0"
+    clearTimeout(l.revealTimer)
+    clearTimeout(l.safetyTimer)
+    l.safetyTimer = setTimeout(() => revealTerminal(l), 180)
+  }
+
   l.term.resize(proposed.cols, proposed.rows)
   l.lastCols = proposed.cols
   l.lastRows = proposed.rows
@@ -867,13 +910,19 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
   })
   ro.observe(host)
 
-  const onLayoutSettled = () => scheduleFit(16)
+  const onLayoutSettled = () => {
+    clearTimeout(timer)
+    lastW = host.clientWidth
+    lastH = host.clientHeight
+    requestAnimationFrame(doFit)
+  }
   window.addEventListener("metaxy:layout-settled", onLayoutSettled)
 
   return () => {
     clearTimeout(timer)
     ro.disconnect()
     window.removeEventListener("metaxy:layout-settled", onLayoutSettled)
+    revealTerminal(l)
     if (l.gl) {
       try {
         l.gl.dispose()

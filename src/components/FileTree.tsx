@@ -1,6 +1,5 @@
 import { ChevronRight, FilePlus, Folder, FolderPlus } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ask } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
@@ -229,12 +228,23 @@ export function FileTree() {
   }
 
   const trash = async (e: Entry) => {
-    if (!(await ask(`Move ${e.name} to the Trash?`, { title: "Delete", kind: "warning", okLabel: "Move to Trash" }))) return
+    if (get().prefs.confirmTrash) {
+      const res = await api.confirmWithSuppress({
+        title: "Delete",
+        message: `Move ${e.name} to the Trash?`,
+        okLabel: "Move to Trash",
+        cancelLabel: "Cancel",
+        suppressLabel: "Don't ask again",
+      })
+      if (!res.confirmed) return
+      if (res.suppress) updatePrefs({ confirmTrash: false })
+    }
     try {
       for (const f of get().files.filter((f) => f === e.path || f.startsWith(e.path + "/"))) await editor.close(f)
       await api.trashPath(e.path)
       await load(dirname(e.path))
       refreshGitSoon(150)
+      toast(`moved ${e.name} to Trash`)
     } catch (err) {
       toast(String(err), { error: true })
     }
