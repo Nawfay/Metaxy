@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Box,
   Braces,
   Database,
   File,
@@ -40,6 +41,10 @@ const TONE = {
   zig: "text-[#a67632]/85 dark:text-[#cf9f5d]/80",
   java: "text-[#9c5a44]/85 dark:text-[#c98771]/80",
   lua: "text-[#4a5c96]/85 dark:text-[#7e91cc]/80",
+  godot: "text-[#4a7ba3]/85 dark:text-[#78a8cf]/80",
+  godotScene: "text-[#42808f]/85 dark:text-[#70aebd]/80",
+  godotRes: "text-[#4c8070]/85 dark:text-[#7ab09f]/80",
+  shader: "text-[#6f5e9e]/85 dark:text-[#a291d1]/80",
   php: "text-[#63618c]/85 dark:text-[#9693bd]/80",
   r: "text-[#4b6b8f]/85 dark:text-[#7fa0c4]/80",
   md: "text-[#59687a]/85 dark:text-[#8f9eb0]/80",
@@ -647,6 +652,110 @@ function HtmlMark({ className }: IconProps) {
   )
 }
 
+/** Minimalist Godot robot head silhouette in muted slate-blue. */
+function GodotMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={cn(svgBase, TONE.godot, className)} aria-hidden="true">
+      <path
+        d="M3.1 5.6L4.3 2.7L6.0 3.7L6.8 2.3H9.2L10.0 3.7L11.7 2.7L12.9 5.6V10.4C12.9 12.4 11.1 13.7 8 13.7C4.9 13.7 3.1 12.4 3.1 10.4V5.6Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      <circle cx="5.9" cy="7.7" r="1.0" fill="currentColor" />
+      <circle cx="10.1" cy="7.7" r="1.0" fill="currentColor" />
+      <path d="M8 7.9V9.2" stroke="currentColor" strokeWidth="1.05" strokeLinecap="round" />
+      <path
+        d="M3.3 10.4H5.6V11.4H10.4V10.4H12.7"
+        stroke="currentColor"
+        strokeWidth="0.95"
+        strokeOpacity="0.78"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Minimalist clapperboard mark for Godot scenes (.tscn / .scn). */
+function GodotSceneMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={cn(svgBase, TONE.godotScene, className)} aria-hidden="true">
+      <rect
+        x="2.2"
+        y="2.7"
+        width="11.6"
+        height="10.6"
+        rx="1.6"
+        fill="currentColor"
+        fillOpacity="0.08"
+        stroke="currentColor"
+        strokeWidth="1.15"
+      />
+      <path d="M2.2 6.1H13.8" stroke="currentColor" strokeWidth="1.1" />
+      <path
+        d="M5.4 2.7L4.1 6.1M8.7 2.7L7.4 6.1M11.9 2.7L10.6 6.1"
+        stroke="currentColor"
+        strokeWidth="1.0"
+        strokeOpacity="0.8"
+      />
+    </svg>
+  )
+}
+
+/** Minimalist isometric resource cube for Godot resources (.tres / .res). */
+function GodotResourceMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={cn(svgBase, TONE.godotRes, className)} aria-hidden="true">
+      <path
+        d="M8 1.9L13.3 4.95V11.05L8 14.1L2.7 11.05V4.95Z"
+        fill="currentColor"
+        fillOpacity="0.09"
+        stroke="currentColor"
+        strokeWidth="1.18"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M2.7 4.95L8 8L13.3 4.95M8 8V14.1"
+        stroke="currentColor"
+        strokeWidth="1.05"
+        strokeOpacity="0.72"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Minimalist shaded orb for GDShader / GLSL shaders. */
+function ShaderMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={cn(svgBase, TONE.shader, className)} aria-hidden="true">
+      <circle
+        cx="8"
+        cy="8"
+        r="5.75"
+        fill="currentColor"
+        fillOpacity="0.08"
+        stroke="currentColor"
+        strokeWidth="1.18"
+      />
+      <path
+        d="M8 2.25A5.75 5.75 0 0 1 8 13.75A3.1 5.75 0 0 0 8 2.25Z"
+        fill="currentColor"
+        fillOpacity="0.32"
+      />
+      <path
+        d="M4.8 6.0A3.4 3.4 0 0 1 6.7 4.4"
+        stroke="currentColor"
+        strokeWidth="1.05"
+        strokeLinecap="round"
+        strokeOpacity="0.78"
+      />
+    </svg>
+  )
+}
+
 /** Minimalist Docker whale & stacked containers silhouette. */
 function DockerMark({ className }: IconProps) {
   return (
@@ -777,6 +886,41 @@ export function FileIcon({ path, className }: { path: string; className?: string
       return <ZigMark className={className} />
     case "lua":
       return <LuaMark className={className} />
+    case "gd":
+    case "godot":
+    case "gdextension":
+      return <GodotMark className={className} />
+    case "tscn":
+    case "scn":
+    case "escn":
+      return <GodotSceneMark className={className} />
+    case "tres":
+    case "res":
+      return <GodotResourceMark className={className} />
+    case "gdshader":
+    case "gdshaderinc":
+    case "glsl":
+    case "vert":
+    case "frag":
+    case "comp":
+    case "geom":
+    case "tesc":
+    case "tese":
+    case "wgsl":
+    case "hlsl":
+      return <ShaderMark className={className} />
+    case "uid":
+      return <Hash className={cn(svgBase, TONE.lock, className)} />
+    case "import":
+      return <SlidersHorizontal className={cn(svgBase, TONE.lock, className)} />
+    case "glb":
+    case "gltf":
+    case "obj":
+    case "fbx":
+    case "blend":
+    case "dae":
+    case "stl":
+      return <Box className={cn(svgBase, TONE.image, className)} />
     case "r":
       return <RMark className={className} />
     case "json":

@@ -10,10 +10,28 @@ const extraLanguages: LanguageDescription[] = [
     load: () => import("@fazelstudio/codemirror-lang-astro").then((m) => m.astro()),
   }),
   LanguageDescription.of({
+    name: "GDScript",
+    alias: ["gdscript", "gd"],
+    extensions: ["gd"],
+    load: () => import("./godot").then((m) => m.gdscript()),
+  }),
+  LanguageDescription.of({
+    name: "GDShader",
+    alias: ["gdshader", "glsl", "shader"],
+    extensions: ["gdshader", "gdshaderinc", "glsl", "vert", "frag", "comp", "geom", "tesc", "tese"],
+    load: () => import("./godot").then((m) => m.gdshader()),
+  }),
+  LanguageDescription.of({
+    name: "Godot Resource",
+    alias: ["godot", "tscn", "tres"],
+    extensions: ["tscn", "tres", "godot", "import", "gdextension", "escn", "uid"],
+    load: () => import("./godot").then((m) => m.godotResource()),
+  }),
+  LanguageDescription.of({
     name: "MDX",
     alias: ["mdx"],
     extensions: ["mdx"],
-    load: () => import("@codemirror/lang-markdown").then((m) => m.markdown({ codeLanguages: builtinLanguages })),
+    load: () => import("@codemirror/lang-markdown").then((m) => m.markdown({ codeLanguages: languages })),
   }),
 ]
 
