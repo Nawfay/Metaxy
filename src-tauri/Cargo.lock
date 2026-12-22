@@ -2170,13 +2170,14 @@ dependencies = [
 
 [[package]]
 name = "metaxy"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "ignore",
  "notify",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "portable-pty",

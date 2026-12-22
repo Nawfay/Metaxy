@@ -14,9 +14,19 @@ import { PanelHeader } from "./Sidebar"
 
 type Pending = { kind: "file" | "dir"; dir: string } | { kind: "rename"; path: string } | null
 type DragItem = { path: string; isDir: boolean }
-type ActiveDrag = { items: DragItem[]; x: number; y: number }
+type ActiveDrag = { items: DragItem[]; initX: number; initY: number }
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
+
+function entriesEqual(a: Entry[] | undefined, b: Entry[]): boolean {
+  if (!a || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].path !== b[i].path || a[i].name !== b[i].name || a[i].dir !== b[i].dir || a[i].ignored !== b[i].ignored) {
+      return false
+    }
+  }
+  return true
+}
 
 const STATUS_COLOR: Record<string, string> = {
   M: "text-warning",
@@ -92,27 +102,53 @@ export function FileTree() {
   const [dropDir, setDropDir] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [anchor, setAnchor] = useState<string | null>(null)
+  const [cutPaths, setCutPaths] = useState<Set<string>>(new Set())
 
   const treeRef = useRef<HTMLDivElement>(null)
+  const dragPillRef = useRef<HTMLDivElement>(null)
   const suppressClickRef = useRef(false)
   const expandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastClipOpRef = useRef(0)
+  const clipActionsRef = useRef<{
+    copy: (cut: boolean) => void
+    paste: (forceMove?: boolean) => void
+  }>({ copy: () => {}, paste: () => {} })
 
   const storeKey = `metaxy:expanded:${root}`
 
-  const load = useCallback(async (dir: string) => {
-    try {
-      const list = await api.listDir(dir)
-      setChildren((c) => ({ ...c, [dir]: list }))
-    } catch {
-      setChildren((c) => {
-        const next = { ...c }
-        delete next[dir]
-        return next
-      })
-    }
+  const loadMany = useCallback(async (dirs: string[]) => {
+    const unique = [...new Set(dirs)]
+    if (unique.length === 0) return
+    const results = await Promise.all(
+      unique.map(async (dir) => {
+        try {
+          return { dir, list: await api.listDir(dir) as Entry[] | null }
+        } catch {
+          return { dir, list: null as Entry[] | null }
+        }
+      }),
+    )
+    setChildren((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const { dir, list } of results) {
+        if (list === null) {
+          if (dir in next) {
+            delete next[dir]
+            changed = true
+          }
+        } else if (!entriesEqual(prev[dir], list)) {
+          next[dir] = list
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }, [])
 
-  // New root: restore what was expanded there.
+  const load = useCallback((dir: string) => loadMany([dir]), [loadMany])
+
+  // New root: restore what was expanded there in a single batched update.
   useEffect(() => {
     if (!root) return
     const saved = new Set(storage.get<string[]>(storeKey, []))
@@ -120,25 +156,26 @@ export function FileTree() {
     setChildren({})
     setSelected(new Set())
     setAnchor(null)
-    void load(root)
-    saved.forEach((d) => void load(d))
+    setCutPaths(new Set())
+    void loadMany([root, ...saved])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root])
 
-  // Anything changed on disk: reload only the dirty directories (or all expanded dirs if dirtyDirs is empty).
+  // Anything changed on disk: reload only the dirty directories in one batch (skips re-render when entries are unchanged).
   useEffect(() => {
     if (!root || tick === 0) return
     const dirty = useStore.getState().dirtyDirs
     if (dirty.length === 0) {
-      void load(root)
-      expanded.forEach((d) => void load(d))
+      void loadMany([root, ...expanded])
       return
     }
     const dirtySet = new Set(dirty)
-    if (dirtySet.has(root)) void load(root)
+    const toLoad: string[] = []
+    if (dirtySet.has(root)) toLoad.push(root)
     expanded.forEach((d) => {
-      if (dirtySet.has(d)) void load(d)
+      if (dirtySet.has(d)) toLoad.push(d)
     })
+    if (toLoad.length > 0) void loadMany(toLoad)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tick])
 
@@ -214,6 +251,44 @@ export function FileTree() {
     return out
   }, [selected, visibleEntries])
 
+  // Catch native macOS Edit › Copy / Cut / Paste DOM clipboard events when focus is inside the file tree.
+  useEffect(() => {
+    const isTreeFocused = () => {
+      const el = document.activeElement as HTMLElement | null
+      if (!el || !treeRef.current?.contains(el)) return false
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return false
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed) return false
+      return true
+    }
+    const onCopy = (e: ClipboardEvent) => {
+      if (!isTreeFocused()) return
+      e.preventDefault()
+      e.stopPropagation()
+      clipActionsRef.current.copy(false)
+    }
+    const onCut = (e: ClipboardEvent) => {
+      if (!isTreeFocused()) return
+      e.preventDefault()
+      e.stopPropagation()
+      clipActionsRef.current.copy(true)
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      if (!isTreeFocused()) return
+      e.preventDefault()
+      e.stopPropagation()
+      clipActionsRef.current.paste(false)
+    }
+    window.addEventListener("copy", onCopy, true)
+    window.addEventListener("cut", onCut, true)
+    window.addEventListener("paste", onPaste, true)
+    return () => {
+      window.removeEventListener("copy", onCopy, true)
+      window.removeEventListener("cut", onCut, true)
+      window.removeEventListener("paste", onPaste, true)
+    }
+  }, [])
+
   if (!root) return null
 
   const create = async (kind: "file" | "dir", dir: string, name: string) => {
@@ -283,8 +358,7 @@ export function FileTree() {
       })
     }
 
-    await Promise.all([...parentsToReload].map((d) => load(d)))
-    for (const d of movedDirs) void load(d)
+    await loadMany([...parentsToReload, ...movedDirs])
     if (movedPaths.size > 0) {
       setSelected(movedPaths)
       refreshGitSoon(150)
@@ -346,7 +420,7 @@ export function FileTree() {
     if (trashed > 0) {
       setSelected(new Set())
       setAnchor(null)
-      await Promise.all([...parents].map((d) => load(d)))
+      await loadMany([...parents])
       refreshGitSoon(150)
       toast(trashed === 1 ? `moved ${entries[0].name} to Trash` : `moved ${trashed} items to Trash`)
     }
@@ -406,6 +480,7 @@ export function FileTree() {
         dragging = true
         suppressClickRef.current = true
         document.body.style.userSelect = "none"
+        setDrag({ items, initX: ev.clientX, initY: ev.clientY })
       }
 
       // Hand off seamlessly to a real macOS/OS native file drag once the cursor leaves the FileTree
@@ -436,7 +511,10 @@ export function FileTree() {
         return
       }
 
-      setDrag({ items, x: ev.clientX, y: ev.clientY })
+      // Update floating drag pill position directly via GPU transform (zero React re-renders during drag).
+      if (dragPillRef.current) {
+        dragPillRef.current.style.transform = `translate3d(${ev.clientX + 12}px, ${ev.clientY + 10}px, 0)`
+      }
       const hit = findTarget(ev.clientX, ev.clientY)
       if (hit.dir !== currentDrop) {
         currentDrop = hit.dir
@@ -490,8 +568,7 @@ export function FileTree() {
   }
 
   const refreshTree = () => {
-    void load(root)
-    expanded.forEach((d) => void load(d))
+    void loadMany([root, ...expanded])
   }
 
   const hidePattern = (pat: string) => {
@@ -551,9 +628,110 @@ export function FileTree() {
     else void openFile(e.path)
   }
 
-  const menu = (e: Entry) => {
+  const copyEntries = async (rawEntries: Entry[], cut = false) => {
+    const targets = pruneNested(rawEntries)
+    if (targets.length === 0) return
+    try {
+      await api.copyFiles(targets.map((t) => t.path))
+      setCutPaths(cut ? new Set(targets.map((t) => t.path)) : new Set())
+      const verb = cut ? "cut" : "copied"
+      toast(targets.length === 1 ? `${verb} ${targets[0].name}` : `${verb} ${targets.length} items`)
+    } catch (err) {
+      toast(String(err), { error: true })
+    }
+  }
+
+  const pasteIntoDir = async (destDir: string, forceMove = false) => {
+    try {
+      const clip = await api.readClipboardFiles()
+      if (clip.paths.length > 0) {
+        const isCutMatch =
+          cutPaths.size > 0 && clip.paths.length === cutPaths.size && clip.paths.every((p) => cutPaths.has(p))
+        const canMove = isCutMatch || (forceMove && clip.paths.every((p) => p.startsWith(root + "/")))
+        if (canMove) {
+          const items: DragItem[] = clip.paths.map((p) => ({ path: p, isDir: entryMap.get(p)?.dir ?? false }))
+          if (!canDropInto(items, destDir)) {
+            toast("can't move into that folder", { error: true })
+            return
+          }
+          if (destDir !== root) expandFolder(destDir)
+          await moveMany(items, destDir)
+          setCutPaths(new Set())
+          toast(items.length === 1 ? `moved ${basename(items[0].path)}` : `moved ${items.length} items`)
+          return
+        }
+        const created = await api.copyInto(clip.paths, destDir)
+        if (created.length > 0) {
+          if (destDir !== root) expandFolder(destDir)
+          await load(destDir)
+          setSelected(new Set(created))
+          setAnchor(created[0])
+          refreshGitSoon(150)
+          toast(created.length === 1 ? `pasted ${basename(created[0])}` : `pasted ${created.length} items`)
+        }
+        return
+      }
+      if (clip.hasImage) {
+        const created = await api.pasteClipboardImage(destDir)
+        if (created) {
+          if (destDir !== root) expandFolder(destDir)
+          await load(destDir)
+          setSelected(new Set([created]))
+          setAnchor(created)
+          refreshGitSoon(150)
+          toast(`pasted ${basename(created)}`)
+        }
+      }
+    } catch (err) {
+      toast(String(err), { error: true })
+    }
+  }
+
+  const keyboardPasteDir = (): string => {
+    if (selectedEntries.length === 1) {
+      return selectedEntries[0].dir ? selectedEntries[0].path : dirname(selectedEntries[0].path)
+    }
+    if (selectedEntries.length > 1) {
+      return dirname(selectedEntries[0].path)
+    }
+    return root
+  }
+
+  const triggerClip = (fn: () => void) => {
+    const now = Date.now()
+    if (now - lastClipOpRef.current < 150) return
+    lastClipOpRef.current = now
+    fn()
+  }
+
+  clipActionsRef.current = {
+    copy: (cut) =>
+      triggerClip(() => {
+        if (selectedEntries.length > 0) void copyEntries(selectedEntries, cut)
+      }),
+    paste: (forceMove = false) =>
+      triggerClip(() => {
+        void pasteIntoDir(keyboardPasteDir(), forceMove)
+      }),
+  }
+
+  const pasteMenuLabel = (clip: { paths: string[]; hasImage: boolean }): string | null => {
+    if (clip.paths.length > 0) {
+      const isCutMatch =
+        cutPaths.size > 0 && clip.paths.length === cutPaths.size && clip.paths.every((p) => cutPaths.has(p))
+      const count = clip.paths.length
+      if (isCutMatch) return count === 1 ? "Move Item Here" : `Move ${count} Items Here`
+      return count === 1 ? "Paste" : `Paste ${count} Items`
+    }
+    if (clip.hasImage) return "Paste Image"
+    return null
+  }
+
+  const menu = async (e: Entry) => {
     const activeTab = get().activeSession
-    const canPaste = !!activeTab && !!get().runtime[activeTab]?.live
+    const canPasteTerminal = !!activeTab && !!get().runtime[activeTab]?.live
+    const clip = await api.readClipboardFiles().catch(() => ({ paths: [], hasImage: false }))
+    const pasteLabel = pasteMenuLabel(clip)
 
     // Multi-item context menu when right-clicking an item that is part of a multi-selection.
     if (selected.has(e.path) && selectedEntries.length > 1) {
@@ -561,6 +739,7 @@ export function FileTree() {
       const count = targets.length
       const filesOnly = targets.filter((t) => !t.dir)
       const rels = targets.map((t) => relative(root, t.path))
+      const pasteDir = dirname(e.path)
 
       void popup([
         filesOnly.length > 0 && {
@@ -569,7 +748,7 @@ export function FileTree() {
             for (const f of filesOnly) void openFile(f.path)
           },
         },
-        canPaste && {
+        canPasteTerminal && {
           label: `Paste ${count} Paths into Terminal`,
           action: () => {
             if (activeTab && pasteInto(activeTab, rels.map(shellQuote).join(" "))) {
@@ -588,6 +767,10 @@ export function FileTree() {
             }
           },
         },
+        "-",
+        { label: `Cut ${count} Items`, action: () => void copyEntries(targets, true) },
+        { label: `Copy ${count} Items`, action: () => void copyEntries(targets, false) },
+        Boolean(pasteLabel) && { label: pasteLabel!, action: () => void pasteIntoDir(pasteDir) },
         "-",
         {
           label: `Copy ${count} Paths`,
@@ -623,7 +806,7 @@ export function FileTree() {
       { label: "New File…", action: () => setPending({ kind: "file", dir }) },
       { label: "New Folder…", action: () => setPending({ kind: "dir", dir }) },
       { label: "New Terminal Here…", action: () => openLauncherTab(dir) },
-      canPaste && {
+      canPasteTerminal && {
         label: "Paste Path into Terminal",
         action: () => {
           if (activeTab && pasteInto(activeTab, rel)) toast("pasted path into terminal")
@@ -637,6 +820,9 @@ export function FileTree() {
       { label: `Never Show "${e.name}"`, action: () => hidePattern(e.name) },
       Boolean(extPattern) && { label: `Never Show "${extPattern}"`, action: () => hidePattern(extPattern!) },
       "-",
+      { label: "Cut", action: () => void copyEntries([e], true) },
+      { label: "Copy", action: () => void copyEntries([e], false) },
+      Boolean(pasteLabel) && { label: pasteLabel!, action: () => void pasteIntoDir(dir) },
       { label: "Duplicate", action: () => void duplicate(e) },
       { label: "Rename…", action: () => setPending({ kind: "rename", path: e.path }) },
       { label: "Reveal in Finder", action: () => void api.reveal(e.path) },
@@ -687,6 +873,7 @@ export function FileTree() {
           const isDropTarget = e.dir && activeDropDir === e.path
           const isSelected = selected.has(e.path)
           const isMulti = selectedEntries.length > 1
+          const isCut = cutPaths.has(e.path)
           return (
             <div key={e.path}>
               <button
@@ -697,7 +884,7 @@ export function FileTree() {
                 onContextMenu={(ev) => {
                   ev.preventDefault()
                   ev.stopPropagation()
-                  menu(e)
+                  void menu(e)
                 }}
                 style={{ paddingLeft: 8 + depth * 12 }}
                 className={cn(
@@ -709,7 +896,7 @@ export function FileTree() {
                       : isSelected
                         ? "bg-accent/60 text-foreground"
                         : "text-foreground/85",
-                  e.ignored && "opacity-45",
+                  (e.ignored || isCut) && "opacity-45",
                   isDraggingThis && "opacity-40",
                   isDropTarget && "bg-accent text-foreground ring-1 ring-foreground/35",
                 )}
@@ -741,6 +928,7 @@ export function FileTree() {
       <div
         ref={treeRef}
         tabIndex={-1}
+        data-file-tree="1"
         data-drop-dir={root}
         onClick={(e) => {
           if (e.target === e.currentTarget && selected.size > 0) {
@@ -750,15 +938,37 @@ export function FileTree() {
         onKeyDown={(e) => {
           if (pending) return
           if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-          if (e.key === "Escape" && selected.size > 0) {
-            e.preventDefault()
-            setSelected(new Set())
+          if (e.key === "Escape") {
+            if (selected.size > 0 || cutPaths.size > 0) {
+              e.preventDefault()
+              setSelected(new Set())
+              setCutPaths(new Set())
+            }
             return
           }
           const mod = IS_MAC ? e.metaKey : e.ctrlKey
-          if (mod && e.key.toLowerCase() === "a") {
+          const lower = e.key.toLowerCase()
+          if (mod && !e.altKey && lower === "a") {
             e.preventDefault()
             setSelected(new Set(visibleEntries.map((v) => v.path)))
+            return
+          }
+          if (mod && !e.altKey && !e.shiftKey && lower === "c" && selectedEntries.length > 0) {
+            e.preventDefault()
+            e.stopPropagation()
+            clipActionsRef.current.copy(false)
+            return
+          }
+          if (mod && !e.altKey && !e.shiftKey && lower === "x" && selectedEntries.length > 0) {
+            e.preventDefault()
+            e.stopPropagation()
+            clipActionsRef.current.copy(true)
+            return
+          }
+          if (mod && !e.shiftKey && lower === "v") {
+            e.preventDefault()
+            e.stopPropagation()
+            clipActionsRef.current.paste(IS_MAC && e.altKey)
             return
           }
           if ((e.key === "Backspace" || e.key === "Delete") && selectedEntries.length > 0) {
@@ -775,19 +985,25 @@ export function FileTree() {
         onContextMenu={(e) => {
           if (e.target !== e.currentTarget) return
           e.preventDefault()
-          void popup([
-            { label: "New File…", action: () => setPending({ kind: "file", dir: root }) },
-            { label: "New Folder…", action: () => setPending({ kind: "dir", dir: root }) },
-            { label: "New Terminal Here…", action: () => openLauncherTab(root) },
-            "-",
-            { label: "Reveal Folder in Finder", action: () => void api.reveal(root) },
-            { label: "Copy Folder Path", action: () => void api.copyText(root).then(() => toast("copied folder path")) },
-            { label: "Collapse All Folders", action: collapseAll },
-            { label: "Refresh", action: refreshTree },
-            "-",
-            { label: "Manage Hidden Files…", action: () => set({ settingsOpen: true }) },
-            isGit && { label: "Apply / Refresh .gitignore", action: () => void applyGitignore(root) },
-          ])
+          void (async () => {
+            const clip = await api.readClipboardFiles().catch(() => ({ paths: [], hasImage: false }))
+            const pasteLabel = pasteMenuLabel(clip)
+            void popup([
+              { label: "New File…", action: () => setPending({ kind: "file", dir: root }) },
+              { label: "New Folder…", action: () => setPending({ kind: "dir", dir: root }) },
+              { label: "New Terminal Here…", action: () => openLauncherTab(root) },
+              Boolean(pasteLabel) && "-",
+              Boolean(pasteLabel) && { label: pasteLabel!, action: () => void pasteIntoDir(root) },
+              "-",
+              { label: "Reveal Folder in Finder", action: () => void api.reveal(root) },
+              { label: "Copy Folder Path", action: () => void api.copyText(root).then(() => toast("copied folder path")) },
+              { label: "Collapse All Folders", action: collapseAll },
+              { label: "Refresh", action: refreshTree },
+              "-",
+              { label: "Manage Hidden Files…", action: () => set({ settingsOpen: true }) },
+              isGit && { label: "Apply / Refresh .gitignore", action: () => void applyGitignore(root) },
+            ])
+          })()
         }}
       >
         {renderDir(root, 0)}
@@ -826,8 +1042,9 @@ export function FileTree() {
 
       {drag && (
         <div
-          style={{ left: drag.x + 12, top: drag.y + 10 }}
-          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border bg-background/95 px-2 py-1 text-xs text-foreground shadow-lg"
+          ref={dragPillRef}
+          style={{ left: 0, top: 0, transform: `translate3d(${drag.initX + 12}px, ${drag.initY + 10}px, 0)` }}
+          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border bg-background/95 px-2 py-1 text-xs text-foreground shadow-lg will-change-transform"
         >
           {drag.items.length === 1 ? (
             <>

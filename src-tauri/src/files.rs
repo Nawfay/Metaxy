@@ -60,7 +60,7 @@ pub async fn list_dir(dir: String) -> Result<Vec<Entry>, String> {
                 dir,
             });
         }
-        out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        out.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
         Ok(out)
     })
     .await
@@ -392,6 +392,157 @@ pub fn read_clipboard() -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardFiles {
+    pub paths: Vec<String>,
+    pub has_image: bool,
+}
+
+/// Writes one or more file/folder URLs to the native OS clipboard so they can be
+/// pasted into Finder, Slack, Firefox, Desktop, or back into Metaxy.
+#[tauri::command]
+pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::Retained;
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSString, NSURL};
+
+        let objs: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
+            .into_iter()
+            .filter(|p| Path::new(p).exists())
+            .map(|p| {
+                let ns = NSString::from_str(&p);
+                let url = NSURL::fileURLWithPath(&ns);
+                ProtocolObject::from_retained(url)
+            })
+            .collect();
+        if objs.is_empty() {
+            return Err("no existing files to copy".into());
+        }
+        let array = NSArray::from_retained_slice(&objs);
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        if !pb.writeObjects(&array) {
+            return Err("failed to write files to clipboard".into());
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = paths;
+        Err("file clipboard not supported on this platform".into())
+    }
+}
+
+/// Reads file/folder paths (and whether an image is available) from the native OS clipboard.
+#[tauri::command]
+pub fn read_clipboard_files() -> Result<ClipboardFiles, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+        use objc2_foundation::NSURL;
+
+        let pb = NSPasteboard::generalPasteboard();
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+
+        if let Some(items) = pb.pasteboardItems() {
+            for item in items.iter() {
+                if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
+                    let resolved = NSURL::URLWithString(&url_str)
+                        .and_then(|u| u.filePathURL().or(Some(u)))
+                        .and_then(|u| u.path())
+                        .map(|p| p.to_string());
+                    if let Some(path) = resolved {
+                        if Path::new(&path).exists() && seen.insert(path.clone()) {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+
+        let has_image = paths.is_empty()
+            && (pb.dataForType(unsafe { NSPasteboardTypePNG }).is_some()
+                || pb.dataForType(unsafe { NSPasteboardTypeTIFF }).is_some());
+
+        return Ok(ClipboardFiles { paths, has_image });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(ClipboardFiles { paths: vec![], has_image: false })
+    }
+}
+
+/// Saves a clipboard screenshot / copied image into `dest_dir` as `pasted-image.png`.
+#[tauri::command]
+pub async fn paste_clipboard_image(dest_dir: String) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+
+        let (png_bytes, tiff_bytes) = {
+            let pb = NSPasteboard::generalPasteboard();
+            let png = pb.dataForType(unsafe { NSPasteboardTypePNG }).map(|d| d.to_vec());
+            let tiff = if png.is_none() {
+                pb.dataForType(unsafe { NSPasteboardTypeTIFF }).map(|d| d.to_vec())
+            } else {
+                None
+            };
+            (png, tiff)
+        };
+        if png_bytes.is_none() && tiff_bytes.is_none() {
+            return Ok(None);
+        }
+
+        return blocking(move || {
+            let target_dir = PathBuf::from(&dest_dir);
+            if !target_dir.is_dir() {
+                return Err("destination folder doesn't exist".into());
+            }
+            let mut dest = target_dir.join("pasted-image.png");
+            let mut n = 2u32;
+            while dest.exists() {
+                dest = target_dir.join(format!("pasted-image-{n}.png"));
+                n += 1;
+            }
+            if let Some(bytes) = png_bytes {
+                fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+                return Ok(Some(dest.to_string_lossy().into_owned()));
+            }
+            if let Some(bytes) = tiff_bytes {
+                let tmp = std::env::temp_dir().join(format!("metaxy-paste-{}.tiff", std::process::id()));
+                fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+                let out = Command::new("/usr/bin/sips")
+                    .args(["-s", "format", "png"])
+                    .arg(&tmp)
+                    .arg("--out")
+                    .arg(&dest)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                let _ = fs::remove_file(&tmp);
+                if out.status.success() && dest.is_file() {
+                    return Ok(Some(dest.to_string_lossy().into_owned()));
+                }
+                return Err("couldn't convert clipboard image to PNG".into());
+            }
+            Ok(None)
+        })
+        .await;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dest_dir;
+        Ok(None)
     }
 }
 

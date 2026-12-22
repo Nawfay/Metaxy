@@ -282,7 +282,8 @@ function wire() {
       (target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
         target.isContentEditable ||
-        Boolean(target.closest(".cm-editor")))
+        Boolean(target.closest(".cm-editor")) ||
+        Boolean(target.closest("[data-file-tree]")))
     ) {
       return
     }

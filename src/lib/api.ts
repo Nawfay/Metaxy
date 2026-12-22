@@ -121,6 +121,9 @@ export const api = {
   videoThumbnail: (path: string) => invoke<string | null>("video_thumbnail", { path }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   readClipboard: () => invoke<string>("read_clipboard"),
+  copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
+  readClipboardFiles: () => invoke<{ paths: string[]; hasImage: boolean }>("read_clipboard_files"),
+  pasteClipboardImage: (destDir: string) => invoke<string | null>("paste_clipboard_image", { destDir }),
   notesLoad: (key: string) => invoke<string>("notes_load", { key }),
   notesSave: (key: string, data: string) => invoke<void>("notes_save", { key, data }),
   searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean, limit = 2000) =>
