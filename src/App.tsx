@@ -13,7 +13,7 @@ import { Toast } from "@/components/Toast"
 import { TopBar } from "@/components/TopBar"
 import { Welcome } from "@/components/Welcome"
 import { editor } from "@/editor/controller"
-import { api } from "@/lib/api"
+import { api, type OpenFileRequest } from "@/lib/api"
 import { shellQuote } from "@/lib/clis"
 import { isInternalNativeDrag } from "@/lib/nativeDrag"
 import { basename, dirname, plural } from "@/lib/utils"
@@ -107,6 +107,22 @@ async function handleOsDrop(paths: string[], target: OsDropTarget) {
 
 let started = false
 
+async function handleOpenFileRequest(req: OpenFileRequest) {
+  if (!get().repo) {
+    const parent = dirname(req.path)
+    if (parent) await openRepo(parent).catch(() => {})
+  }
+  if (req.preview) {
+    set((s) => ({
+      editorOpen: true,
+      previewOverrides: { ...s.previewOverrides, [req.path]: "preview" },
+    }))
+  } else {
+    set({ editorOpen: true })
+  }
+  await openFile(req.path, req.line ?? undefined)
+}
+
 /** Runs once per window: menu, event wiring, and opening whatever this window was launched for. */
 async function start() {
   if (started) return
@@ -119,6 +135,7 @@ async function start() {
     const info = await api.repoOpen(path).catch(() => null)
     if (info && info.root === get().repo?.root) setActive(info.active)
   })
+  void api.onOpenFile((req) => void handleOpenFileRequest(req))
   void getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload
     if (payload.type === "enter" || payload.type === "over") {
@@ -148,12 +165,13 @@ async function start() {
   })
 
   try {
-    const { path, restore } = await api.startup()
+    const { path, restore, openFile: initialFile } = await api.startup()
     if (path) await openRepo(path)
     else if (restore.length) {
       await openRepo(restore[0])
       for (const p of restore.slice(1)) await api.newWindow(p)
     }
+    if (initialFile) await handleOpenFileRequest(initialFile)
   } catch (e) {
     toast(String(e), { error: true })
   }

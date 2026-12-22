@@ -1,6 +1,6 @@
 [package]
 name = "metaxy"
-version = "0.1.3"
+version = "0.1.4"
 description = "A lean editor for working alongside terminal agents"
 license = "MIT"
 edition = "2021"

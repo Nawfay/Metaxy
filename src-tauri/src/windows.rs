@@ -13,10 +13,27 @@ use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewUrl, Web
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileRequest {
+    pub path: String,
+    pub line: Option<usize>,
+    pub preview: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LaunchRequest {
+    pub dir: Option<String>,
+    pub file: Option<OpenFileRequest>,
+    pub window: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Windows {
     /// Folder each window should open once its page loads.
     pending: Mutex<HashMap<String, String>>,
+    /// Specific file each window should open right after its folder loads.
+    pending_file: Mutex<HashMap<String, OpenFileRequest>>,
     /// Repo root each window currently has open.
     repos: Mutex<HashMap<String, String>>,
     cli_taken: Mutex<bool>,
@@ -52,11 +69,14 @@ fn persist_soon(app: &AppHandle) {
     });
 }
 
-pub fn create(app: &AppHandle, path: Option<String>) -> Result<String, String> {
+pub fn create_with_file(app: &AppHandle, path: Option<String>, file: Option<OpenFileRequest>) -> Result<String, String> {
     let label = format!("w{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let state = app.state::<crate::AppState>();
     if let Some(p) = path {
         state.windows.pending.lock().map_err(|e| e.to_string())?.insert(label.clone(), p);
+    }
+    if let Some(f) = file {
+        state.windows.pending_file.lock().map_err(|e| e.to_string())?.insert(label.clone(), f);
     }
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Metaxy")
@@ -80,28 +100,64 @@ pub fn create(app: &AppHandle, path: Option<String>) -> Result<String, String> {
     Ok(label)
 }
 
+pub fn create(app: &AppHandle, path: Option<String>) -> Result<String, String> {
+    create_with_file(app, path, None)
+}
+
 /// Focuses the window that already has this folder's repo open, if any.
-fn focus_existing(app: &AppHandle, path: &str) -> bool {
-    let Ok(info) = crate::git::repo_info(Path::new(path)) else { return false };
+fn focus_existing(app: &AppHandle, path: &str) -> Option<String> {
+    let Ok(info) = crate::git::repo_info(Path::new(path)) else { return None };
     let state = app.state::<crate::AppState>();
     let label = {
-        let Ok(map) = state.windows.repos.lock() else { return false };
+        let Ok(map) = state.windows.repos.lock() else { return None };
         map.iter().find(|(_, root)| **root == info.root).map(|(l, _)| l.clone())
-    };
-    let Some(label) = label else { return false };
-    let Some(win) = app.get_webview_window(&label) else { return false };
+    }?;
+    let win = app.get_webview_window(&label)?;
     let _ = win.unminimize();
     let _ = win.set_focus();
     // Let it switch to the worktree that was asked for.
     let _ = app.emit_to(label.as_str(), "open-path", info.active);
-    true
+    Some(label)
 }
 
 pub fn open_or_focus(app: &AppHandle, path: String) -> Result<(), String> {
-    if focus_existing(app, &path) {
+    if focus_existing(app, &path).is_some() {
         return Ok(());
     }
     create(app, Some(path)).map(|_| ())
+}
+
+/// Handles a second launch from `mxy` (single-instance callback):
+/// - If a file was passed with `--window <label>` (e.g. from inside a Metaxy terminal),
+///   opens it directly inside that exact window without spawning a new window or stealing focus.
+/// - If a file was passed from an external terminal, focuses the matching repo window (or opens one)
+///   and opens that file.
+/// - If a directory was passed, opens or focuses that folder's window.
+pub fn handle_launch(app: &AppHandle, req: LaunchRequest) -> Result<(), String> {
+    if let Some(file) = req.file {
+        if let Some(ref label) = req.window {
+            if app.get_webview_window(label).is_some() {
+                let _ = app.emit_to(label.as_str(), "open-file", file);
+                return Ok(());
+            }
+        }
+        let parent = Path::new(&file.path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or(req.dir.clone());
+        if let Some(ref dir) = parent {
+            if let Some(label) = focus_existing(app, dir) {
+                let _ = app.emit_to(label.as_str(), "open-file", file);
+                return Ok(());
+            }
+            return create_with_file(app, Some(dir.clone()), Some(file)).map(|_| ());
+        }
+        return create_with_file(app, None, Some(file)).map(|_| ());
+    }
+    match req.dir {
+        Some(dir) => open_or_focus(app, dir),
+        None => create(app, None).map(|_| ()),
+    }
 }
 
 #[tauri::command]
@@ -122,7 +178,7 @@ pub async fn focus_window_for(app: AppHandle, window: Window, path: String) -> R
             let map = state.windows.repos.lock().map_err(|e| e.to_string())?;
             map.iter().any(|(l, root)| *root == info.root && l != window.label())
         };
-        Ok(other && focus_existing(&app, &path))
+        Ok(other && focus_existing(&app, &path).is_some())
     })
     .await
 }
@@ -147,28 +203,32 @@ pub struct Startup {
     path: Option<String>,
     /// Folders from last time to reopen (only for the first window of a launch).
     restore: Vec<String>,
+    /// Specific file to open right after the folder loads.
+    open_file: Option<OpenFileRequest>,
 }
 
 #[tauri::command]
 pub fn startup(app: AppHandle, window: Window, state: State<'_, crate::AppState>) -> Result<Startup, String> {
-    if let Some(p) = state.windows.pending.lock().map_err(|e| e.to_string())?.remove(window.label()) {
-        return Ok(Startup { path: Some(p), restore: vec![] });
+    let pending_path = state.windows.pending.lock().map_err(|e| e.to_string())?.remove(window.label());
+    let pending_file = state.windows.pending_file.lock().map_err(|e| e.to_string())?.remove(window.label());
+    if pending_path.is_some() || pending_file.is_some() {
+        return Ok(Startup { path: pending_path, restore: vec![], open_file: pending_file });
     }
     let mut taken = state.windows.cli_taken.lock().map_err(|e| e.to_string())?;
     if window.label() != "main" || *taken {
-        return Ok(Startup { path: None, restore: vec![] });
+        return Ok(Startup { path: None, restore: vec![], open_file: None });
     }
     *taken = true;
-    let from_args = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    let cli = from_args
-        .or_else(|| std::env::var("METAXY_PATH").ok())
-        .and_then(|raw| {
-            let p = Path::new(&raw);
-            let target = if p.is_file() { p.parent()? } else { p };
-            target.is_dir().then(|| std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf()).to_string_lossy().into_owned())
-        });
-    if cli.is_some() {
-        return Ok(Startup { path: cli, restore: vec![] });
+    let argv: Vec<String> = std::env::args().collect();
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut req = launch_from_args(&argv, &cwd);
+    if req.dir.is_none() && req.file.is_none() {
+        if let Ok(raw) = std::env::var("METAXY_PATH") {
+            req = launch_from_args(&["metaxy".into(), raw], &cwd);
+        }
+    }
+    if req.dir.is_some() || req.file.is_some() {
+        return Ok(Startup { path: req.dir, restore: vec![], open_file: req.file });
     }
     let restore = session_file(&app)
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -177,7 +237,7 @@ pub fn startup(app: AppHandle, window: Window, state: State<'_, crate::AppState>
         .into_iter()
         .filter(|p| Path::new(p).is_dir())
         .collect();
-    Ok(Startup { path: None, restore })
+    Ok(Startup { path: None, restore, open_file: None })
 }
 
 /// A window closed: end its terminals, stop its watcher, forget its folder.
@@ -191,14 +251,80 @@ pub fn closed(app: &AppHandle, label: &str) {
     }
 }
 
-/// A path handed to a second launch (`mxy some/dir` or `mxy file.ts`), resolved against its cwd.
-pub fn path_from_args(argv: &[String], cwd: &str) -> Option<String> {
-    let arg = argv.iter().skip(1).find(|a| !a.starts_with('-'))?;
-    let p = Path::new(arg);
+/// Splits an optional `:line` suffix (e.g. `src/App.tsx:42`) when the whole string isn't a real file.
+fn split_path_and_line(raw: &str) -> (&str, Option<usize>) {
+    if Path::new(raw).exists() {
+        return (raw, None);
+    }
+    if let Some((base, tail)) = raw.rsplit_once(':') {
+        if let Ok(line) = tail.parse::<usize>() {
+            if line > 0 && !base.is_empty() {
+                return (base, Some(line));
+            }
+        }
+    }
+    (raw, None)
+}
+
+/// Parses CLI arguments handed to `mxy` (`mxy .`, `mxy file.ts:42`, `mxy -p preview.html`, `--window w1`).
+pub fn launch_from_args(argv: &[String], cwd: &str) -> LaunchRequest {
+    let mut preview = false;
+    let mut window: Option<String> = None;
+    let mut target_arg: Option<String> = None;
+
+    let mut i = 1;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "-p" | "--preview" => preview = true,
+            "--window" | "-w" => {
+                if let Some(val) = argv.get(i + 1) {
+                    if !val.is_empty() {
+                        window = Some(val.clone());
+                    }
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--window=") => {
+                let val = s.trim_start_matches("--window=");
+                if !val.is_empty() {
+                    window = Some(val.to_string());
+                }
+            }
+            s if s.starts_with('-') => {}
+            s => {
+                if target_arg.is_none() {
+                    target_arg = Some(s.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(raw) = target_arg else {
+        return LaunchRequest { dir: None, file: None, window };
+    };
+    let (base, line) = split_path_and_line(&raw);
+    let p = Path::new(base);
     let full = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };
-    let dir = if full.is_file() { full.parent()?.to_path_buf() } else { full };
-    dir.is_dir()
-        .then(|| std::fs::canonicalize(&dir).unwrap_or(dir).to_string_lossy().into_owned())
+    let canon = std::fs::canonicalize(&full).unwrap_or(full);
+
+    if canon.is_file() {
+        let dir = canon.parent().map(|d| d.to_string_lossy().into_owned());
+        let file = OpenFileRequest {
+            path: canon.to_string_lossy().into_owned(),
+            line,
+            preview,
+        };
+        return LaunchRequest { dir, file: Some(file), window };
+    }
+    if canon.is_dir() {
+        return LaunchRequest {
+            dir: Some(canon.to_string_lossy().into_owned()),
+            file: None,
+            window,
+        };
+    }
+    LaunchRequest { dir: None, file: None, window }
 }
 
 #[derive(Serialize)]
@@ -288,7 +414,10 @@ pub fn install_cli() -> Result<String, String> {
     let exe_str = exe.to_string_lossy().replace('\'', "'\\''");
     let script = format!(
         "#!/bin/sh\n\
-         # Metaxy CLI launcher — open folders with `mxy .` or `mxy path/to/folder`\n\
+         # Metaxy CLI launcher\n\
+         #   mxy [folder]              open or focus a folder\n\
+         #   mxy <file[:line]>         open a file in the current Metaxy window\n\
+         #   mxy -p <file>             open a file directly in rendered preview mode\n\
          BIN=\"\"\n\
          for candidate in \\\n\
            \"/Applications/Metaxy.app/Contents/MacOS/Metaxy\" \\\n\
@@ -303,17 +432,62 @@ pub fn install_cli() -> Result<String, String> {
            echo \"mxy: Metaxy binary not found\" >&2\n\
            exit 1\n\
          fi\n\
-         if [ \"$#\" -eq 0 ]; then\n\
+         PREVIEW=\"\"\n\
+         WIN=\"\"\n\
+         TARGET=\"\"\n\
+         while [ \"$#\" -gt 0 ]; do\n\
+           case \"$1\" in\n\
+             -h|--help)\n\
+               echo \"Usage: mxy [options] [folder | file[:line]]\"\n\
+               echo \"  -p, --preview        open HTML/Markdown/SVG files in rendered preview\"\n\
+               echo \"  -w, --window <id>    target a specific Metaxy window (defaults to \\$METAXY_WINDOW for files)\"\n\
+               exit 0\n\
+               ;;\n\
+             -p|--preview)\n\
+               PREVIEW=\"--preview\"\n\
+               ;;\n\
+             -w|--window)\n\
+               shift\n\
+               WIN=\"$1\"\n\
+               ;;\n\
+             --window=*)\n\
+               WIN=\"${{1#--window=}}\"\n\
+               ;;\n\
+             *)\n\
+               if [ -z \"$TARGET\" ]; then TARGET=\"$1\"; fi\n\
+               ;;\n\
+           esac\n\
+           shift\n\
+         done\n\
+         if [ -z \"$TARGET\" ]; then\n\
            nohup \"$BIN\" >/dev/null 2>&1 &\n\
            exit 0\n\
          fi\n\
-         TARGET=\"$1\"\n\
-         if [ -d \"$TARGET\" ]; then\n\
-           TARGET=\"$(cd \"$TARGET\" && pwd)\"\n\
-         elif [ -f \"$TARGET\" ]; then\n\
-           TARGET=\"$(cd \"$(dirname \"$TARGET\")\" && pwd)/$(basename \"$TARGET\")\"\n\
+         LINE=\"\"\n\
+         BASE=\"$TARGET\"\n\
+         if [ ! -e \"$BASE\" ]; then\n\
+           MAYBE_LINE=\"${{BASE##*:}}\"\n\
+           MAYBE_BASE=\"${{BASE%:*}}\"\n\
+           case \"$MAYBE_LINE\" in\n\
+             ''|*[!0-9]*) ;;\n\
+             *) if [ -f \"$MAYBE_BASE\" ]; then BASE=\"$MAYBE_BASE\"; LINE=\":$MAYBE_LINE\"; fi ;;\n\
+           esac\n\
          fi\n\
-         nohup \"$BIN\" \"$TARGET\" >/dev/null 2>&1 &\n"
+         IS_FILE=0\n\
+         if [ -d \"$BASE\" ]; then\n\
+           TARGET=\"$(cd \"$BASE\" && pwd)\"\n\
+         elif [ -f \"$BASE\" ]; then\n\
+           IS_FILE=1\n\
+           TARGET=\"$(cd \"$(dirname \"$BASE\")\" && pwd)/$(basename \"$BASE\")$LINE\"\n\
+         fi\n\
+         if [ -z \"$WIN\" ] && [ \"$IS_FILE\" -eq 1 ] && [ -n \"$METAXY_WINDOW\" ]; then\n\
+           WIN=\"$METAXY_WINDOW\"\n\
+         fi\n\
+         set --\n\
+         if [ -n \"$PREVIEW\" ]; then set -- \"$@\" \"$PREVIEW\"; fi\n\
+         if [ -n \"$WIN\" ]; then set -- \"$@\" --window \"$WIN\"; fi\n\
+         set -- \"$@\" \"$TARGET\"\n\
+         nohup \"$BIN\" \"$@\" >/dev/null 2>&1 &\n"
     );
     std::fs::write(&dest, script).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -322,4 +496,36 @@ pub fn install_cli() -> Result<String, String> {
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
     Ok(dest.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_file_line_preview_and_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("demo.html");
+        std::fs::write(&file, "<h1>hi</h1>").unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+
+        let req = launch_from_args(
+            &["mxy".into(), "-p".into(), "--window".into(), "w2".into(), "demo.html:12".into()],
+            &cwd,
+        );
+        assert_eq!(req.window.as_deref(), Some("w2"));
+        let f = req.file.expect("file request");
+        assert!(f.preview);
+        assert_eq!(f.line, Some(12));
+        assert!(f.path.ends_with("demo.html"));
+    }
+
+    #[test]
+    fn parses_directory_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let req = launch_from_args(&["mxy".into(), ".".into()], &cwd);
+        assert!(req.file.is_none());
+        assert!(req.dir.is_some());
+    }
 }

@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import type { Branch, Check, RepoInfo, Status, Worktree } from "@/lib/api"
-import { DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs } from "@/lib/settings"
+import { DEFAULT_PREFS, loadPrefs, savePrefs, type Prefs, type PreviewMode } from "@/lib/settings"
 import { storage } from "@/lib/utils"
 
 export type SidebarTab = "files" | "work" | "changes" | "search" | "notes"
@@ -132,6 +132,7 @@ export type State = {
   diskChanged: Record<string, boolean>
   fileErrors: Record<string, string>
   diffs: Record<string, DiffView>
+  previewOverrides: Record<string, PreviewMode>
   commitPreview: CommitPreview | null
 
   sessions: Session[]
@@ -180,6 +181,7 @@ export const useStore = create<State>(() => ({
   diskChanged: {},
   fileErrors: {},
   diffs: {},
+  previewOverrides: {},
   commitPreview: null,
 
   sessions: [],

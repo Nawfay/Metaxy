@@ -34,6 +34,7 @@ const TONE = {
   swift: "text-[#ad5c45]/85 dark:text-[#d48972]/80",
   vue: "text-[#3f8266]/85 dark:text-[#6eb394]/80",
   svelte: "text-[#b05c3c]/85 dark:text-[#d6896b]/80",
+  astro: "text-[#9c5442]/85 dark:text-[#cc816e]/80",
   ruby: "text-[#9e4959]/85 dark:text-[#c97988]/80",
   kotlin: "text-[#735c9c]/85 dark:text-[#a68fd1]/80",
   zig: "text-[#a67632]/85 dark:text-[#cf9f5d]/80",
@@ -346,6 +347,29 @@ function VueMark({ className }: IconProps) {
         stroke="currentColor"
         strokeWidth="1.2"
         strokeOpacity="0.72"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** Minimalist Astro A-rocket silhouette with subtle flame curl. */
+function AstroMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={cn(svgBase, TONE.astro, className)} aria-hidden="true">
+      <path
+        d="M5.7 2.4H10.3L12.7 11.4L9.9 10.2L8.9 5.9H7.1L6.1 10.2L3.3 11.4L5.7 2.4Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.4 11.6C6.7 12.9 7.6 13.7 8.8 13.9C8.2 13.1 8.4 12.3 9.2 11.9"
+        stroke="currentColor"
+        strokeWidth="1.15"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -710,6 +734,8 @@ export function FileIcon({ path, className }: { path: string; className?: string
       return <VueMark className={className} />
     case "svelte":
       return <SvelteMark className={className} />
+    case "astro":
+      return <AstroMark className={className} />
     case "ts":
     case "mts":
     case "cts":

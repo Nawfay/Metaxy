@@ -260,8 +260,48 @@ function wire() {
   if (wired) return
   wired = true
   window.addEventListener("focus", () => {
-    const id = get().activeSession
-    if (id && get().terminalOpen) setRuntime(id, { unseen: false })
+    const s = get()
+    if (s.activeSession && s.terminalOpen) {
+      setRuntime(s.activeSession, { unseen: false })
+      if (
+        s.focusArea === "terminal" &&
+        !s.settingsOpen &&
+        !s.dialog &&
+        (!document.activeElement || document.activeElement === document.body)
+      ) {
+        live.get(s.activeSession)?.term.focus()
+      }
+    }
+  })
+  // If ⌘V fires when focus drifted to document.body while the terminal pane is active
+  // (e.g. right after opening a new shell or clicking a tab pill), forward it cleanly.
+  window.addEventListener("paste", (e) => {
+    const target = e.target as HTMLElement | null
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable ||
+        Boolean(target.closest(".cm-editor")))
+    ) {
+      return
+    }
+    const s = get()
+    if (s.focusArea !== "terminal" || !s.terminalOpen || s.settingsOpen || s.dialog || !s.activeSession) return
+    const l = live.get(s.activeSession)
+    if (!l || !l.el.isConnected) return
+    e.preventDefault()
+    const text = e.clipboardData?.getData("text/plain")
+    if (text) {
+      pasteInto(s.activeSession, text)
+    } else {
+      void api
+        .readClipboard()
+        .then((clip) => {
+          if (clip) pasteInto(s.activeSession!, clip)
+        })
+        .catch(() => {})
+    }
   })
   setInterval(async () => {
     if (document.hidden) return
@@ -383,7 +423,34 @@ async function attach(session: Session, command: string | null) {
     for (const fn of selectionListeners) fn()
   })
   const onFocus = () => set({ focusArea: "terminal" })
+  // xterm.js 6.0's built-in handlePasteEvent omits e.preventDefault(), which lets WKWebView
+  // also insert the pasted string into xterm's hidden textarea after term.paste() clears it.
+  // Intercept in capture phase so the paste runs once, cleanly, with zero textarea residue.
+  const onPaste = (e: ClipboardEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const text = e.clipboardData?.getData("text/plain")
+    if (text) {
+      term.paste(text)
+    } else {
+      void api
+        .readClipboard()
+        .then((clip) => {
+          if (clip) term.paste(clip)
+        })
+        .catch(() => {})
+    }
+    if (term.textarea) term.textarea.value = ""
+  }
+  const onMouseDown = (e: MouseEvent) => {
+    set({ focusArea: "terminal" })
+    if (e.button === 0 && e.target === el) {
+      requestAnimationFrame(() => term.focus())
+    }
+  }
   el.addEventListener("focusin", onFocus)
+  el.addEventListener("paste", onPaste, true)
+  el.addEventListener("mousedown", onMouseDown)
 
   live.set(session.id, {
     ptyId,
@@ -398,6 +465,8 @@ async function attach(session: Session, command: string | null) {
     lastRows: initRows,
     dispose: () => {
       el.removeEventListener("focusin", onFocus)
+      el.removeEventListener("paste", onPaste, true)
+      el.removeEventListener("mousedown", onMouseDown)
       links.dispose()
       onData.dispose()
       onSel.dispose()
@@ -646,6 +715,11 @@ export function activateSession(id: string) {
   setRuntime(id, { unseen: false, busy: false })
   const root = get().repo?.root
   if (root) storage.set(`metaxy:activeSession:${root}`, id)
+  const l = live.get(id)
+  if (l && l.el.isConnected) {
+    set({ focusArea: "terminal" })
+    requestAnimationFrame(() => l.term.focus())
+  }
 }
 
 export function cycleSession(dir: 1 | -1) {
@@ -886,9 +960,23 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
     syncFitAndResize(l)
   }
 
+  let disposed = false
+  let focusTimer: ReturnType<typeof setTimeout> | undefined
+  if (focus) set({ focusArea: "terminal" })
   requestAnimationFrame(() => {
+    if (disposed) return
     doFit()
-    if (focus) l.term.focus()
+    if (focus) {
+      l.term.focus()
+      // Retry once after unmount/layout transitions (e.g. SessionLauncher -> new plain shell)
+      // in case focus transiently dropped to document.body.
+      focusTimer = setTimeout(() => {
+        if (disposed || !l.el.isConnected) return
+        if (!document.activeElement || document.activeElement === document.body) {
+          l.term.focus()
+        }
+      }, 45)
+    }
   })
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -919,6 +1007,8 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
   window.addEventListener("metaxy:layout-settled", onLayoutSettled)
 
   return () => {
+    disposed = true
+    clearTimeout(focusTimer)
     clearTimeout(timer)
     ro.disconnect()
     window.removeEventListener("metaxy:layout-settled", onLayoutSettled)
@@ -937,6 +1027,8 @@ export function pasteInto(id: string, text: string) {
   const term = live.get(id)?.term
   if (!term) return false
   term.paste(text)
+  if (term.textarea) term.textarea.value = ""
+  set({ focusArea: "terminal" })
   term.focus()
   return true
 }

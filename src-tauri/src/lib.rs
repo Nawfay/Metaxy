@@ -23,16 +23,10 @@ fn log_webview(level: String, message: String) {
 
 pub fn run() {
     let builder = tauri::Builder::default()
-        // A second launch (e.g. `metaxy .` from a terminal) opens its folder here instead.
+        // A second launch (e.g. `mxy .`, `mxy file.ts:42`, or `mxy -p preview.html`) routes here.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            match windows::path_from_args(&argv, &cwd) {
-                Some(path) => {
-                    let _ = windows::open_or_focus(app, path);
-                }
-                None => {
-                    let _ = windows::create(app, None);
-                }
-            }
+            let req = windows::launch_from_args(&argv, &cwd);
+            let _ = windows::handle_launch(app, req);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
@@ -71,6 +65,7 @@ pub fn run() {
             files::open_external,
             files::video_thumbnail,
             files::copy_text,
+            files::read_clipboard,
             files::notes_load,
             files::notes_save,
             search::search_text,

@@ -385,6 +385,16 @@ pub fn copy_text(text: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn read_clipboard() -> Result<String, String> {
+    let out = Command::new("pbpaste").output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 fn notes_file(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
     let safe: String = key
         .chars()

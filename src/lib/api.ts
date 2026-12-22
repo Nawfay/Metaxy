@@ -65,9 +65,10 @@ export type OpResult = { message: string; conflicts: boolean; worktree: string |
 export type OpEntry = { id: string; ts: number; label: string; safety: boolean; undone: boolean }
 export type NewWorktree = { path: string; branch: string; copied: string[] }
 export type LandStrategy = "merge" | "squash" | "ff"
+export type OpenFileRequest = { path: string; line?: number | null; preview?: boolean }
 
 export const api = {
-  startup: () => invoke<{ path: string | null; restore: string[] }>("startup"),
+  startup: () => invoke<{ path: string | null; restore: string[]; openFile?: OpenFileRequest | null }>("startup"),
   newWindow: (path?: string) => invoke<void>("new_window", { path: path ?? null }),
   /** True when another window already had this folder and was focused. */
   focusWindowFor: (path: string) => invoke<boolean>("focus_window_for", { path }),
@@ -105,6 +106,7 @@ export const api = {
   openExternal: (target: string) => invoke<void>("open_external", { target }),
   videoThumbnail: (path: string) => invoke<string | null>("video_thumbnail", { path }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
+  readClipboard: () => invoke<string>("read_clipboard"),
   notesLoad: (key: string) => invoke<string>("notes_load", { key }),
   notesSave: (key: string, data: string) => invoke<void>("notes_save", { key, data }),
   searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean, limit = 2000) =>
@@ -170,6 +172,8 @@ export const api = {
     invoke<[boolean | null, string[]]>("git_merge_check", { root, target, branch }),
 
   onOpenPath: (fn: (path: string) => void) => getCurrentWebviewWindow().listen<string>("open-path", (e) => fn(e.payload)),
+  onOpenFile: (fn: (req: OpenFileRequest) => void) =>
+    getCurrentWebviewWindow().listen<OpenFileRequest>("open-file", (e) => fn(e.payload)),
   onFsChanged: (fn: (paths: string[]) => void) =>
     getCurrentWebviewWindow().listen<{ paths: string[] }>("fs-changed", (e) => fn(e.payload.paths)),
   onGitChanged: (fn: () => void) => getCurrentWebviewWindow().listen("git-changed", () => fn()),

@@ -1,6 +1,23 @@
 import { indentWithTab } from "@codemirror/commands"
 import { LanguageDescription, indentUnit } from "@codemirror/language"
-import { languages } from "@codemirror/language-data"
+import { languages as builtinLanguages } from "@codemirror/language-data"
+
+const extraLanguages: LanguageDescription[] = [
+  LanguageDescription.of({
+    name: "Astro",
+    alias: ["astro"],
+    extensions: ["astro"],
+    load: () => import("@fazelstudio/codemirror-lang-astro").then((m) => m.astro()),
+  }),
+  LanguageDescription.of({
+    name: "MDX",
+    alias: ["mdx"],
+    extensions: ["mdx"],
+    load: () => import("@codemirror/lang-markdown").then((m) => m.markdown({ codeLanguages: builtinLanguages })),
+  }),
+]
+
+export const languages: LanguageDescription[] = [...extraLanguages, ...builtinLanguages]
 import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge"
 import { Annotation, Compartment, EditorSelection, EditorState, type Extension, type TransactionSpec } from "@codemirror/state"
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view"

@@ -1,5 +1,4 @@
 import { LanguageDescription } from "@codemirror/language"
-import { languages } from "@codemirror/language-data"
 import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge"
 import { Compartment, EditorState } from "@codemirror/state"
 import { EditorView, lineNumbers } from "@codemirror/view"
@@ -9,7 +8,7 @@ import markWireframeDark from "@/assets/mark-wireframe-dark.svg"
 import markWireframeLight from "@/assets/mark-wireframe-light.svg"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/modal"
-import { editor } from "@/editor/controller"
+import { editor, languages } from "@/editor/controller"
 import { editorTheme } from "@/editor/theme"
 import { api } from "@/lib/api"
 import { popup } from "@/lib/contextMenu"
@@ -369,7 +368,7 @@ export function EditorArea() {
   const hasDiff = useStore((s) => (s.current ? !!s.diffs[s.current] : false))
   const defaultMdMode = useStore((s) => s.prefs.mdDefaultMode)
   const defaultHtmlMode = useStore((s) => s.prefs.htmlDefaultMode)
-  const [modeOverrides, setModeOverrides] = useState<Record<string, PreviewMode>>({})
+  const modeOverrides = useStore((s) => s.previewOverrides)
   const [htmlReloadTick, setHtmlReloadTick] = useState(0)
 
   useEffect(() => {
@@ -422,7 +421,7 @@ export function EditorArea() {
         previewKind={previewKind}
         previewMode={previewMode}
         onChangePreviewMode={(m) => {
-          if (current) setModeOverrides((prev) => ({ ...prev, [current]: m }))
+          if (current) set((s) => ({ previewOverrides: { ...s.previewOverrides, [current]: m } }))
         }}
         onReloadHtml={() => setHtmlReloadTick((n) => n + 1)}
       />

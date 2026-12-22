@@ -779,6 +779,9 @@ export function SessionArea() {
     if (!active || active.draft || !live) return
     e.preventDefault()
     e.stopPropagation()
+    // Stop before xterm's own contextmenu listener runs its browser-menu hack
+    // (which moves the hidden textarea to z-index: 1000 and fills it with selectionText).
+    e.nativeEvent.stopPropagation()
     const sel = getTerminalSelection(active.id)
     void popup([
       Boolean(sel.trim()) && {
@@ -792,7 +795,10 @@ export function SessionArea() {
       {
         label: "Paste",
         action: () => {
-          void navigator.clipboard.readText().then((txt) => txt && pasteInto(active.id, txt)).catch(() => {})
+          void api
+            .readClipboard()
+            .then((txt) => txt && pasteInto(active.id, txt))
+            .catch(() => {})
         },
       },
       "-",
@@ -935,7 +941,7 @@ export function SessionArea() {
         {active && !active.draft && !live && <Sleeping s={active} />}
         <div
           ref={host}
-          onContextMenu={handleTerminalContextMenu}
+          onContextMenuCapture={handleTerminalContextMenu}
           className={cn("absolute inset-0", (!active || active.draft || !live) && "hidden")}
         />
         {active && !active.draft && live && hasSelection && (

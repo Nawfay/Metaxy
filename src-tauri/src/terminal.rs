@@ -107,6 +107,7 @@ pub fn term_spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Metaxy");
+    cmd.env("METAXY_WINDOW", window.label());
     cmd.env("PATH", tools::search_path());
     if std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
