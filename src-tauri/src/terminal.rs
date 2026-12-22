@@ -26,10 +26,12 @@ struct MasterSlot {
     master: Box<dyn MasterPty + Send>,
     cols: u16,
     rows: u16,
+    applied_seq: u64,
 }
 
 struct Session {
     master: Arc<Mutex<MasterSlot>>,
+    resize_seq: Arc<AtomicU64>,
     write_tx: mpsc::Sender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     owner: String,
@@ -134,7 +136,8 @@ pub fn term_spawn(
     state.terminals.sessions.lock().map_err(|e| e.to_string())?.insert(
         id.clone(),
         Session {
-            master: Arc::new(Mutex::new(MasterSlot { master: pair.master, cols: init_cols, rows: init_rows })),
+            master: Arc::new(Mutex::new(MasterSlot { master: pair.master, cols: init_cols, rows: init_rows, applied_seq: 0 })),
+            resize_seq: Arc::new(AtomicU64::new(0)),
             write_tx,
             child,
             owner: window.label().to_string(),
@@ -196,16 +199,22 @@ pub fn term_write(state: State<'_, crate::AppState>, id: String, data: String) -
 
 #[tauri::command]
 pub async fn term_resize(state: State<'_, crate::AppState>, id: String, cols: u16, rows: u16) -> Result<(), String> {
-    let slot = {
+    // Capture a monotonic sequence number synchronously before entering `spawn_blocking`
+    // so rapid consecutive resizes can never apply out of order and desync PTY cols from xterm.
+    let target = {
         let map = state.terminals.sessions.lock().map_err(|e| e.to_string())?;
-        map.get(&id).map(|s| s.master.clone())
+        map.get(&id).map(|s| (s.master.clone(), s.resize_seq.fetch_add(1, Ordering::SeqCst) + 1))
     };
-    let Some(slot) = slot else {
+    let Some((slot, seq)) = target else {
         return Ok(());
     };
     let (next_cols, next_rows) = clamp_dims(cols, rows);
     tools::blocking(move || {
         let mut guard = slot.lock().map_err(|e| e.to_string())?;
+        if seq < guard.applied_seq {
+            return Ok(());
+        }
+        guard.applied_seq = seq;
         if guard.cols == next_cols && guard.rows == next_rows {
             return Ok(());
         }

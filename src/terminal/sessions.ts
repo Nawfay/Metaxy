@@ -332,6 +332,34 @@ async function resolveCached(cwd: string, candidate: string) {
   return abs
 }
 
+function openTerminalUri(uri: string) {
+  const clean = uri.trim()
+  if (!clean) return
+  if (clean.startsWith("file://")) {
+    try {
+      const u = new URL(clean)
+      let filePath = decodeURIComponent(u.pathname)
+      let lineNo: number | undefined
+      const hashLine = u.hash.match(/^#L?(\d+)/i)
+      if (hashLine) lineNo = Number(hashLine[1])
+      else {
+        const suffixLine = filePath.match(/:(\d+)(?::\d+)?$/)
+        if (suffixLine) {
+          filePath = filePath.slice(0, -suffixLine[0].length)
+          lineNo = Number(suffixLine[1])
+        }
+      }
+      if (filePath) {
+        openFileHandler(filePath, lineNo)
+        return
+      }
+    } catch {}
+  }
+  if (/^https?:\/\//i.test(clean) || clean.startsWith("mailto:")) {
+    void api.openExternal(clean)
+  }
+}
+
 function fileLinks(term: Terminal, sessionId: string) {
   return {
     provideLinks(y: number, callback: (links: ILink[] | undefined) => void) {
@@ -411,11 +439,19 @@ async function attach(session: Session, command: string | null) {
     scrollback: prefs.terminalScrollback,
     allowProposedApi: true,
     macOptionIsMeta: prefs.terminalMacOptionIsMeta,
+    // Handle OSC 8 hyperlinks (emitted by AGY, Claude Code, Codex, gh, cargo, etc.)
+    // instead of xterm's default `confirm() + window.open()` which WKWebView blocks.
+    linkHandler: {
+      allowNonHttpProtocols: true,
+      activate(_e, uri) {
+        openTerminalUri(uri)
+      },
+    },
     theme: themeFor(get().dark),
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
-  term.loadAddon(new WebLinksAddon((_e, uri) => void api.openExternal(uri)))
+  term.loadAddon(new WebLinksAddon((_e, uri) => openTerminalUri(uri)))
   const links = term.registerLinkProvider(fileLinks(term, session.id))
   term.open(el)
   const onData = term.onData((d) => void api.termWrite(ptyId, d))
@@ -890,10 +926,12 @@ function scheduleReveal(l: Live, delayMs: number) {
   l.revealTimer = setTimeout(() => revealTerminal(l), delayMs)
 }
 
-function syncFitAndResize(l: Live) {
+function syncFitAndResize(l: Live): boolean {
   const proposed = l.fit.proposeDimensions()
-  if (!proposed || proposed.cols < 20 || proposed.rows < 4) return
-  if (proposed.cols === l.lastCols && proposed.rows === l.lastRows) return
+  if (!proposed || proposed.cols < 20 || proposed.rows < 4) return false
+  if (proposed.cols === l.lastCols && proposed.rows === l.lastRows && l.term.cols === proposed.cols && l.term.rows === proposed.rows) {
+    return true
+  }
 
   // When a full-screen/inline TUI (AGY, Claude Code, Codex, vim, etc.) is running, mask the
   // transient xterm reflow + SIGWINCH clear-and-redraw flash until the TUI's fresh frame lands.
@@ -907,10 +945,12 @@ function syncFitAndResize(l: Live) {
   }
 
   l.term.resize(proposed.cols, proposed.rows)
+  l.term.refresh(0, proposed.rows - 1)
   l.lastCols = proposed.cols
   l.lastRows = proposed.rows
   lastKnownDims = { cols: proposed.cols, rows: proposed.rows }
   void api.termResize(l.ptyId, proposed.cols, proposed.rows)
+  return true
 }
 
 export function applyTerminalPrefs(prefs: Prefs) {
@@ -955,17 +995,30 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
     }
   }
 
+  let disposed = false
+  let fitted = false
+  let focusTimer: ReturnType<typeof setTimeout> | undefined
+  let settleFitTimer: ReturnType<typeof setTimeout> | undefined
+  let lastW = 0
+  let lastH = 0
+
   const doFit = () => {
-    if (host.clientWidth < 40 || host.clientHeight < 20) return
-    syncFitAndResize(l)
+    if (disposed || host.clientWidth < 40 || host.clientHeight < 20) return
+    if (syncFitAndResize(l)) {
+      fitted = true
+      lastW = host.clientWidth
+      lastH = host.clientHeight
+    }
   }
 
-  let disposed = false
-  let focusTimer: ReturnType<typeof setTimeout> | undefined
   if (focus) set({ focusArea: "terminal" })
   requestAnimationFrame(() => {
     if (disposed) return
     doFit()
+    // Re-check once after WebGL glyph atlas / font metrics settle (important when term.open ran while detached).
+    settleFitTimer = setTimeout(() => {
+      if (!disposed) doFit()
+    }, 90)
     if (focus) {
       l.term.focus()
       // Retry once after unmount/layout transitions (e.g. SessionLauncher -> new plain shell)
@@ -978,10 +1031,11 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
       }, 45)
     }
   })
+  void document.fonts?.ready.then(() => {
+    if (!disposed) doFit()
+  })
 
   let timer: ReturnType<typeof setTimeout> | undefined
-  let lastW = host.clientWidth
-  let lastH = host.clientHeight
   const scheduleFit = (delayMs: number) => {
     clearTimeout(timer)
     timer = setTimeout(() => requestAnimationFrame(doFit), delayMs)
@@ -990,7 +1044,7 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
   const ro = new ResizeObserver(() => {
     const w = host.clientWidth
     const h = host.clientHeight
-    if (w === lastW && h === lastH) return
+    if (fitted && w === lastW && h === lastH) return
     lastW = w
     lastH = h
     // Wait for window/divider drags and sidebar animations to settle so TUIs receive one clean SIGWINCH instead of redrawing every frame.
@@ -1009,6 +1063,7 @@ export function mountSession(id: string, host: HTMLElement, focus: boolean): () 
   return () => {
     disposed = true
     clearTimeout(focusTimer)
+    clearTimeout(settleFitTimer)
     clearTimeout(timer)
     ro.disconnect()
     window.removeEventListener("metaxy:layout-settled", onLayoutSettled)
