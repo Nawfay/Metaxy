@@ -1,4 +1,4 @@
-import { ChevronRight, FilePlus, Folder, FolderPlus } from "lucide-react"
+import { ChevronRight, FilePlus, Folder, FolderPlus, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
@@ -14,7 +14,9 @@ import { PanelHeader } from "./Sidebar"
 
 type Pending = { kind: "file" | "dir"; dir: string } | { kind: "rename"; path: string } | null
 type DragItem = { path: string; isDir: boolean }
-type ActiveDrag = DragItem & { x: number; y: number }
+type ActiveDrag = { items: DragItem[]; x: number; y: number }
+
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
 
 const STATUS_COLOR: Record<string, string> = {
   M: "text-warning",
@@ -25,12 +27,32 @@ const STATUS_COLOR: Record<string, string> = {
   U: "text-destructive",
 }
 
-function canDropInto(drag: DragItem | null, destDir: string): boolean {
-  if (!drag) return false
-  if (dirname(drag.path) === destDir) return false
-  if (drag.path === destDir) return false
-  if (drag.isDir && destDir.startsWith(drag.path + "/")) return false
+/** Drops entries whose ancestor folder is already in the list so bulk move/trash/drag never double-acts. */
+function pruneNested<T extends { path: string; isDir?: boolean; dir?: boolean }>(items: T[]): T[] {
+  const dirs = items.filter((i) => i.isDir ?? i.dir).map((i) => i.path)
+  if (dirs.length === 0) return items
+  return items.filter((i) => !dirs.some((d) => i.path !== d && i.path.startsWith(d + "/")))
+}
+
+function canDropItemInto(item: DragItem, destDir: string): boolean {
+  if (dirname(item.path) === destDir) return false
+  if (item.path === destDir) return false
+  if (item.isDir && destDir.startsWith(item.path + "/")) return false
   return true
+}
+
+function canDropInto(items: DragItem[] | null, destDir: string): boolean {
+  if (!items || items.length === 0) return false
+  // Disallow dropping if any dragged folder is destDir or an ancestor of destDir.
+  for (const item of items) {
+    if (item.path === destDir) return false
+    if (item.isDir && destDir.startsWith(item.path + "/")) return false
+  }
+  return items.some((item) => canDropItemInto(item, destDir))
+}
+
+function shellQuote(path: string): string {
+  return /[\s"'\\$`!#&*()[\]{};<>?|]/.test(path) ? `'${path.replace(/'/g, "'\\''")}'` : path
 }
 
 function InlineInput({ initial, depth, onDone }: { initial: string; depth: number; onDone: (value: string | null) => void }) {
@@ -68,6 +90,8 @@ export function FileTree() {
   const [pending, setPending] = useState<Pending>(null)
   const [drag, setDrag] = useState<ActiveDrag | null>(null)
   const [dropDir, setDropDir] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [anchor, setAnchor] = useState<string | null>(null)
 
   const treeRef = useRef<HTMLDivElement>(null)
   const suppressClickRef = useRef(false)
@@ -94,6 +118,8 @@ export function FileTree() {
     const saved = new Set(storage.get<string[]>(storeKey, []))
     setExpanded(saved)
     setChildren({})
+    setSelected(new Set())
+    setAnchor(null)
     void load(root)
     saved.forEach((d) => void load(d))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -156,6 +182,38 @@ export function FileTree() {
     return { map, dirs }
   }, [files])
 
+  const isGit = useStore((s) => !!s.repo?.isGit)
+  const hiddenPatterns = useStore((s) => s.prefs.hiddenPatterns)
+  const osDropDir = useStore((s) => (s.osDropTarget?.kind === "dir" ? s.osDropTarget.dir : null))
+  const activeDropDir = dropDir ?? osDropDir
+
+  const { visibleEntries, entryMap } = useMemo(() => {
+    const visible: Entry[] = []
+    const byPath = new Map<string, Entry>()
+    if (!root) return { visibleEntries: visible, entryMap: byPath }
+    const walk = (dir: string) => {
+      const raw = children[dir]
+      if (!raw) return
+      const list = hiddenPatterns.length > 0 ? raw.filter((e) => !matchesHiddenPattern(e.name, hiddenPatterns)) : raw
+      for (const e of list) {
+        visible.push(e)
+        byPath.set(e.path, e)
+        if (e.dir && expanded.has(e.path)) walk(e.path)
+      }
+    }
+    walk(root)
+    return { visibleEntries: visible, entryMap: byPath }
+  }, [root, children, expanded, hiddenPatterns])
+
+  const selectedEntries = useMemo(() => {
+    if (selected.size === 0) return []
+    const out: Entry[] = []
+    for (const e of visibleEntries) {
+      if (selected.has(e.path)) out.push(e)
+    }
+    return out
+  }, [selected, visibleEntries])
+
   if (!root) return null
 
   const create = async (kind: "file" | "dir", dir: string, name: string) => {
@@ -174,42 +232,62 @@ export function FileTree() {
     }
   }
 
-  const move = async (from: string, destDir: string, isDir: boolean) => {
-    const to = `${destDir}/${basename(from)}`
-    if (to === from) return
-    try {
-      if (await api.pathExists(to)) {
-        toast(`${basename(to)} already exists in ${basename(destDir)}`, { error: true })
-        return
-      }
-      await editor.flush()
-      await api.renamePath(from, to)
-      editor.renamed(from, to)
+  const moveMany = async (rawItems: DragItem[], destDir: string) => {
+    const items = pruneNested(rawItems).filter((item) => canDropItemInto(item, destDir))
+    if (items.length === 0) return
+    await editor.flush()
+    const parentsToReload = new Set<string>([destDir])
+    const movedDirs: string[] = []
+    const movedPaths = new Set<string>()
+    const dirRemaps: { from: string; to: string }[] = []
 
-      // Remap expanded folder paths if a directory was moved.
-      if (isDir) {
-        setExpanded((prev) => {
-          let changed = false
-          const next = new Set<string>()
-          for (const d of prev) {
-            if (d === from || d.startsWith(from + "/")) {
-              next.add(to + d.slice(from.length))
+    for (const item of items) {
+      const from = item.path
+      const to = `${destDir}/${basename(from)}`
+      if (to === from) continue
+      try {
+        if (await api.pathExists(to)) {
+          toast(`${basename(to)} already exists in ${basename(destDir)}`, { error: true })
+          continue
+        }
+        await api.renamePath(from, to)
+        editor.renamed(from, to)
+        parentsToReload.add(dirname(from))
+        movedPaths.add(to)
+        if (item.isDir) {
+          dirRemaps.push({ from, to })
+          movedDirs.push(to)
+        }
+      } catch (e) {
+        toast(String(e), { error: true })
+      }
+    }
+
+    if (dirRemaps.length > 0) {
+      setExpanded((prev) => {
+        let changed = false
+        const next = new Set<string>()
+        for (const d of prev) {
+          let mapped = d
+          for (const { from, to } of dirRemaps) {
+            if (mapped === from || mapped.startsWith(from + "/")) {
+              mapped = to + mapped.slice(from.length)
               changed = true
-            } else {
-              next.add(d)
+              break
             }
           }
-          if (changed) storage.set(storeKey, [...next])
-          return changed ? next : prev
-        })
-      }
+          next.add(mapped)
+        }
+        if (changed) storage.set(storeKey, [...next])
+        return changed ? next : prev
+      })
+    }
 
-      const oldParent = dirname(from)
-      await Promise.all([load(oldParent), load(destDir)])
-      if (isDir) void load(to)
+    await Promise.all([...parentsToReload].map((d) => load(d)))
+    for (const d of movedDirs) void load(d)
+    if (movedPaths.size > 0) {
+      setSelected(movedPaths)
       refreshGitSoon(150)
-    } catch (e) {
-      toast(String(e), { error: true })
     }
   }
 
@@ -220,6 +298,14 @@ export function FileTree() {
       await editor.flush()
       await api.renamePath(from, to)
       editor.renamed(from, to)
+      setSelected((prev) => {
+        if (!prev.has(from)) return prev
+        const next = new Set(prev)
+        next.delete(from)
+        next.add(to)
+        return next
+      })
+      if (anchor === from) setAnchor(to)
       await load(dirname(from))
       refreshGitSoon(150)
     } catch (e) {
@@ -227,11 +313,17 @@ export function FileTree() {
     }
   }
 
-  const trash = async (e: Entry) => {
+  const trashMany = async (rawEntries: Entry[]) => {
+    const entries = pruneNested(rawEntries)
+    if (entries.length === 0) return
     if (get().prefs.confirmTrash) {
+      const msg =
+        entries.length === 1
+          ? `Move ${entries[0].name} to the Trash?`
+          : `Move ${entries.length} items to the Trash?`
       const res = await api.confirmWithSuppress({
         title: "Delete",
-        message: `Move ${e.name} to the Trash?`,
+        message: msg,
         okLabel: "Move to Trash",
         cancelLabel: "Cancel",
         suppressLabel: "Don't ask again",
@@ -239,20 +331,34 @@ export function FileTree() {
       if (!res.confirmed) return
       if (res.suppress) updatePrefs({ confirmTrash: false })
     }
-    try {
-      for (const f of get().files.filter((f) => f === e.path || f.startsWith(e.path + "/"))) await editor.close(f)
-      await api.trashPath(e.path)
-      await load(dirname(e.path))
+    const parents = new Set<string>()
+    let trashed = 0
+    for (const e of entries) {
+      try {
+        for (const f of get().files.filter((f) => f === e.path || f.startsWith(e.path + "/"))) await editor.close(f)
+        await api.trashPath(e.path)
+        parents.add(dirname(e.path))
+        trashed++
+      } catch (err) {
+        toast(String(err), { error: true })
+      }
+    }
+    if (trashed > 0) {
+      setSelected(new Set())
+      setAnchor(null)
+      await Promise.all([...parents].map((d) => load(d)))
       refreshGitSoon(150)
-      toast(`moved ${e.name} to Trash`)
-    } catch (err) {
-      toast(String(err), { error: true })
+      toast(trashed === 1 ? `moved ${entries[0].name} to Trash` : `moved ${trashed} items to Trash`)
     }
   }
 
   // Pointer-based drag & drop (works reliably inside Tauri WKWebView where HTML5 draggable is intercepted).
   const startDrag = (e: React.PointerEvent, item: DragItem) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return
+    const items: DragItem[] =
+      selected.has(item.path) && selectedEntries.length > 1
+        ? pruneNested(selectedEntries.map((en) => ({ path: en.path, isDir: en.dir })))
+        : [item]
     const startX = e.clientX
     const startY = e.clientY
     let dragging = false
@@ -266,7 +372,7 @@ export function FileTree() {
         if (!target) continue
         const dir = target.dataset.dropDir ?? null
         const isFolderRow = target.dataset.dropFolder === "1"
-        if (dir && canDropInto(item, dir)) return { dir, isFolderRow }
+        if (dir && canDropInto(items, dir)) return { dir, isFolderRow }
         if (dir) return { dir: null, isFolderRow: false }
       }
       return { dir: null, isFolderRow: false }
@@ -321,11 +427,16 @@ export function FileTree() {
         setTimeout(() => {
           suppressClickRef.current = false
         }, 0)
-        void startNativeFileDrag([item.path], basename(item.path), item.isDir)
+        const label = items.length > 1 ? `${items.length} items` : basename(items[0].path)
+        void startNativeFileDrag(
+          items.map((i) => i.path),
+          label,
+          items.length === 1 && items[0].isDir,
+        )
         return
       }
 
-      setDrag({ ...item, x: ev.clientX, y: ev.clientY })
+      setDrag({ items, x: ev.clientX, y: ev.clientY })
       const hit = findTarget(ev.clientX, ev.clientY)
       if (hit.dir !== currentDrop) {
         currentDrop = hit.dir
@@ -349,9 +460,9 @@ export function FileTree() {
           suppressClickRef.current = false
         }, 0)
       }
-      if (wasDragging && destDir && canDropInto(item, destDir)) {
+      if (wasDragging && destDir && canDropInto(items, destDir)) {
         if (shouldExpand) expandFolder(shouldExpand)
-        void move(item.path, destDir, item.isDir)
+        void moveMany(items, destDir)
       }
     }
 
@@ -360,11 +471,6 @@ export function FileTree() {
     window.addEventListener("pointercancel", onCancel)
     window.addEventListener("keydown", onKey)
   }
-
-  const isGit = useStore((s) => !!s.repo?.isGit)
-  const hiddenPatterns = useStore((s) => s.prefs.hiddenPatterns)
-  const osDropDir = useStore((s) => (s.osDropTarget?.kind === "dir" ? s.osDropTarget.dir : null))
-  const activeDropDir = dropDir ?? osDropDir
 
   const duplicate = async (e: Entry) => {
     try {
@@ -405,16 +511,112 @@ export function FileTree() {
     })
   }
 
+  const handleRowClick = (ev: React.MouseEvent, e: Entry) => {
+    if (suppressClickRef.current) return
+    const toggleMod = IS_MAC ? ev.metaKey : ev.ctrlKey
+
+    if (ev.shiftKey) {
+      const anchorPath = anchor ?? (current && entryMap.has(current) ? current : null)
+      const fromIdx = anchorPath ? visibleEntries.findIndex((v) => v.path === anchorPath) : -1
+      const toIdx = visibleEntries.findIndex((v) => v.path === e.path)
+      if (fromIdx !== -1 && toIdx !== -1) {
+        const [lo, hi] = fromIdx <= toIdx ? [fromIdx, toIdx] : [toIdx, fromIdx]
+        const next = toggleMod ? new Set(selected) : new Set<string>()
+        for (let i = lo; i <= hi; i++) next.add(visibleEntries[i].path)
+        setSelected(next)
+        if (!anchor) setAnchor(anchorPath)
+      } else {
+        setSelected(new Set([e.path]))
+        setAnchor(e.path)
+      }
+      return
+    }
+
+    if (toggleMod) {
+      const next = new Set(selected)
+      // If starting a multi-select from an open file with no explicit selection yet, include it too.
+      if (next.size === 0 && current && current !== e.path && entryMap.has(current)) {
+        next.add(current)
+      }
+      if (next.has(e.path)) next.delete(e.path)
+      else next.add(e.path)
+      setSelected(next)
+      setAnchor(e.path)
+      return
+    }
+
+    setSelected(new Set([e.path]))
+    setAnchor(e.path)
+    if (e.dir) toggle(e.path)
+    else void openFile(e.path)
+  }
+
   const menu = (e: Entry) => {
+    const activeTab = get().activeSession
+    const canPaste = !!activeTab && !!get().runtime[activeTab]?.live
+
+    // Multi-item context menu when right-clicking an item that is part of a multi-selection.
+    if (selected.has(e.path) && selectedEntries.length > 1) {
+      const targets = pruneNested(selectedEntries)
+      const count = targets.length
+      const filesOnly = targets.filter((t) => !t.dir)
+      const rels = targets.map((t) => relative(root, t.path))
+
+      void popup([
+        filesOnly.length > 0 && {
+          label: filesOnly.length === 1 ? "Open Selected File" : `Open ${filesOnly.length} Files`,
+          action: () => {
+            for (const f of filesOnly) void openFile(f.path)
+          },
+        },
+        canPaste && {
+          label: `Paste ${count} Paths into Terminal`,
+          action: () => {
+            if (activeTab && pasteInto(activeTab, rels.map(shellQuote).join(" "))) {
+              toast(`pasted ${count} paths into terminal`)
+            }
+          },
+        },
+        "-",
+        isGit && {
+          label: `Add ${count} Items to .gitignore`,
+          action: async () => {
+            for (const t of targets) {
+              if (t.name === ".gitignore") continue
+              const rel = relative(root, t.path)
+              await addToGitignore(root, t.dir ? `${rel}/` : rel)
+            }
+          },
+        },
+        "-",
+        {
+          label: `Copy ${count} Paths`,
+          action: () => void api.copyText(targets.map((t) => t.path).join("\n")).then(() => toast(`copied ${count} paths`)),
+        },
+        {
+          label: `Copy ${count} Relative Paths`,
+          action: () => void api.copyText(rels.join("\n")).then(() => toast(`copied ${count} relative paths`)),
+        },
+        {
+          label: `Copy ${count} Names`,
+          action: () => void api.copyText(targets.map((t) => t.name).join("\n")).then(() => toast(`copied ${count} names`)),
+        },
+        "-",
+        { label: `Move ${count} Items to Trash`, action: () => void trashMany(targets) },
+      ])
+      return
+    }
+
+    // Right-clicking an unselected item selects just that item.
+    setSelected(new Set([e.path]))
+    setAnchor(e.path)
+
     const dir = e.dir ? e.path : dirname(e.path)
     const rel = relative(root, e.path)
     const pattern = e.dir ? `${rel}/` : rel
     const dot = !e.dir ? e.name.lastIndexOf(".") : -1
     const extPattern = dot > 0 ? `*${e.name.slice(dot)}` : null
     const isGitignore = e.name === ".gitignore"
-
-    const activeTab = get().activeSession
-    const canPaste = !!activeTab && !!get().runtime[activeTab]?.live
 
     void popup([
       !e.dir && { label: "Open in Default App", action: () => void api.openExternal(e.path) },
@@ -443,7 +645,7 @@ export function FileTree() {
       { label: "Copy Relative Path", action: () => void api.copyText(rel).then(() => toast("copied relative path")) },
       { label: "Copy Name", action: () => void api.copyText(e.name).then(() => toast("copied name")) },
       "-",
-      { label: "Move to Trash", action: () => void trash(e) },
+      { label: "Move to Trash", action: () => void trashMany([e]) },
     ])
   }
 
@@ -481,19 +683,17 @@ export function FileTree() {
           const rel = relative(root, e.path)
           const letter = status.map.get(rel)
           const open = expanded.has(e.path)
-          const isDraggingThis = drag?.path === e.path
+          const isDraggingThis = !!drag?.items.some((i) => i.path === e.path)
           const isDropTarget = e.dir && activeDropDir === e.path
+          const isSelected = selected.has(e.path)
+          const isMulti = selectedEntries.length > 1
           return (
             <div key={e.path}>
               <button
                 data-drop-dir={e.dir ? e.path : dirname(e.path)}
                 data-drop-folder={e.dir ? "1" : undefined}
                 onPointerDown={(ev) => startDrag(ev, { path: e.path, isDir: e.dir })}
-                onClick={() => {
-                  if (suppressClickRef.current) return
-                  if (e.dir) toggle(e.path)
-                  else void openFile(e.path)
-                }}
+                onClick={(ev) => handleRowClick(ev, e)}
                 onContextMenu={(ev) => {
                   ev.preventDefault()
                   ev.stopPropagation()
@@ -502,7 +702,13 @@ export function FileTree() {
                 style={{ paddingLeft: 8 + depth * 12 }}
                 className={cn(
                   "flex w-full select-none items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[13px] transition-colors hover:bg-accent",
-                  current === e.path ? "bg-accent text-foreground" : "text-foreground/85",
+                  isMulti && isSelected
+                    ? "bg-accent text-foreground ring-1 ring-inset ring-foreground/20"
+                    : current === e.path
+                      ? "bg-accent text-foreground"
+                      : isSelected
+                        ? "bg-accent/60 text-foreground"
+                        : "text-foreground/85",
                   e.ignored && "opacity-45",
                   isDraggingThis && "opacity-40",
                   isDropTarget && "bg-accent text-foreground ring-1 ring-foreground/35",
@@ -534,9 +740,36 @@ export function FileTree() {
       <PanelHeader title={basename(root)} />
       <div
         ref={treeRef}
+        tabIndex={-1}
         data-drop-dir={root}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && selected.size > 0) {
+            setSelected(new Set())
+          }
+        }}
+        onKeyDown={(e) => {
+          if (pending) return
+          if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+          if (e.key === "Escape" && selected.size > 0) {
+            e.preventDefault()
+            setSelected(new Set())
+            return
+          }
+          const mod = IS_MAC ? e.metaKey : e.ctrlKey
+          if (mod && e.key.toLowerCase() === "a") {
+            e.preventDefault()
+            setSelected(new Set(visibleEntries.map((v) => v.path)))
+            return
+          }
+          if ((e.key === "Backspace" || e.key === "Delete") && selectedEntries.length > 0) {
+            if (!IS_MAC || e.metaKey || e.key === "Delete" || selectedEntries.length > 1) {
+              e.preventDefault()
+              void trashMany(selectedEntries)
+            }
+          }
+        }}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-1.5 pb-4 transition-colors",
+          "min-h-0 flex-1 overflow-y-auto px-1.5 pb-4 outline-none transition-colors",
           activeDropDir === root && "bg-accent/35 ring-1 ring-inset ring-foreground/25",
         )}
         onContextMenu={(e) => {
@@ -578,6 +811,17 @@ export function FileTree() {
           <FolderPlus className="h-3 w-3" />
           <span>Folder</span>
         </button>
+        {selectedEntries.length > 1 && (
+          <button
+            type="button"
+            title="Clear selection (Esc)"
+            onClick={() => setSelected(new Set())}
+            className="ml-auto inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-[10.5px] text-foreground transition-colors hover:bg-accent/80"
+          >
+            <span>{selectedEntries.length} selected</span>
+            <X className="h-2.5 w-2.5 text-muted-foreground" />
+          </button>
+        )}
       </div>
 
       {drag && (
@@ -585,8 +829,21 @@ export function FileTree() {
           style={{ left: drag.x + 12, top: drag.y + 10 }}
           className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border bg-background/95 px-2 py-1 text-xs text-foreground shadow-lg"
         >
-          {drag.isDir ? <Folder className="h-3.5 w-3.5 text-muted-foreground" /> : <FileIcon path={drag.path} />}
-          <span>{basename(drag.path)}</span>
+          {drag.items.length === 1 ? (
+            <>
+              {drag.items[0].isDir ? (
+                <Folder className="h-3.5 w-3.5 text-muted-foreground" />
+              ) : (
+                <FileIcon path={drag.items[0].path} />
+              )}
+              <span>{basename(drag.items[0].path)}</span>
+            </>
+          ) : (
+            <>
+              <FileIcon path={drag.items[0].path} />
+              <span>{drag.items.length} items</span>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -341,7 +341,9 @@ pub struct ConfirmResult {
     pub suppress: bool,
 }
 
-/// Shows a native macOS `NSAlert` with a native "Don't ask again" checkbox (`showsSuppressionButton`).
+/// Shows a native macOS `NSAlert` via `runModal()` (avoiding `rfd`'s sheet deadlock),
+/// with an optional native "Don't ask again" checkbox when `suppress_label` is non-empty.
+/// Guarded so concurrent callers (e.g. rapid ⌘W) can never stack modal alerts.
 #[tauri::command]
 pub async fn confirm_with_suppress(
     app: AppHandle,
@@ -355,9 +357,24 @@ pub async fn confirm_with_suppress(
     {
         use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSControlStateValueOn};
         use objc2_foundation::{MainThreadMarker, NSString};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static ALERT_OPEN: AtomicBool = AtomicBool::new(false);
+        struct AlertGuard;
+        impl Drop for AlertGuard {
+            fn drop(&mut self) {
+                ALERT_OPEN.store(false, Ordering::SeqCst);
+            }
+        }
+
+        if ALERT_OPEN.swap(true, Ordering::SeqCst) {
+            return Ok(ConfirmResult { confirmed: false, suppress: false });
+        }
+        let guard = AlertGuard;
 
         let (tx, rx) = std::sync::mpsc::channel::<ConfirmResult>();
-        app.run_on_main_thread(move || {
+        let dispatched = app.run_on_main_thread(move || {
+            let _guard = guard;
             let Some(mtm) = MainThreadMarker::new() else {
                 let _ = tx.send(ConfirmResult { confirmed: false, suppress: false });
                 return;
@@ -368,19 +385,25 @@ pub async fn confirm_with_suppress(
             alert.setInformativeText(&NSString::from_str(&message));
             alert.addButtonWithTitle(&NSString::from_str(&ok_label));
             alert.addButtonWithTitle(&NSString::from_str(&cancel_label));
-            alert.setShowsSuppressionButton(true);
-            if let Some(btn) = alert.suppressionButton() {
-                btn.setTitle(&NSString::from_str(&suppress_label));
+            let show_suppress = !suppress_label.is_empty();
+            if show_suppress {
+                alert.setShowsSuppressionButton(true);
+                if let Some(btn) = alert.suppressionButton() {
+                    btn.setTitle(&NSString::from_str(&suppress_label));
+                }
             }
             let response = alert.runModal();
             let confirmed = response == NSAlertFirstButtonReturn;
-            let suppress = alert
-                .suppressionButton()
-                .map(|b| b.state() == NSControlStateValueOn)
-                .unwrap_or(false);
+            let suppress = show_suppress
+                && alert
+                    .suppressionButton()
+                    .map(|b| b.state() == NSControlStateValueOn)
+                    .unwrap_or(false);
             let _ = tx.send(ConfirmResult { confirmed, suppress });
-        })
-        .map_err(|e| e.to_string())?;
+        });
+        if let Err(e) = dispatched {
+            return Err(e.to_string());
+        }
 
         return crate::tools::blocking(move || rx.recv().map_err(|e| e.to_string())).await;
     }

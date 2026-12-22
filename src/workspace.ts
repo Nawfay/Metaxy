@@ -1,4 +1,4 @@
-import { ask, open as openDialog } from "@tauri-apps/plugin-dialog"
+import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { api, type Check, type LandStrategy, type OpResult, type Status } from "@/lib/api"
 import { getRepoSettings } from "@/lib/clis"
@@ -250,7 +250,7 @@ export async function removeWorktree(path: string, deleteBranch: boolean) {
   ]
     .filter(Boolean)
     .join(" ")
-  if (!(await ask(`Remove ${what}?\n\n${detail}`, { title: "Remove worktree", kind: "warning", okLabel: "Remove" }))) return
+  if (!(await api.confirm({ title: "Remove worktree", message: `Remove ${what}?\n\n${detail}`, okLabel: "Remove" }))) return
   const { closeSession } = await import("@/terminal/sessions")
   running.forEach((s) => closeSession(s.id))
   for (const f of get().files.filter((f) => within(path, f))) await editor.close(f)

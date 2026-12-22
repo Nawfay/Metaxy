@@ -1,4 +1,3 @@
-import { ask } from "@tauri-apps/plugin-dialog"
 import {
   ChevronDown,
   CornerDownLeft,
@@ -27,6 +26,7 @@ import { branchLabel, set, toast, useStore, worktreeFor, type Session, type Term
 import {
   activateSession,
   closeSession,
+  confirmCloseSession,
   forkSession,
   getTerminalSelection,
   launchInTab,
@@ -67,19 +67,7 @@ function discoveryRoots(): string[] {
 }
 
 async function confirmClose(s: Session) {
-  if (s.draft) {
-    closeSession(s.id)
-    return
-  }
-  const { runtime, prefs } = useStore.getState()
-  const fg = runtime[s.id]?.fg
-  if (
-    prefs.confirmCloseRunning &&
-    fg &&
-    !(await ask(`${fg} is still running in ${s.title}. Close it anyway?`, { title: "Close tab", kind: "warning", okLabel: "Close" }))
-  )
-    return
-  closeSession(s.id)
+  await confirmCloseSession(s.id)
 }
 
 function openForkWorktreeDialog(s: Session, fg?: string) {
@@ -423,9 +411,9 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
   }, [clis, q])
 
   const deleteDiscovered = async (s: DiscoveredSession) => {
-    const ok = await ask(`Delete "${s.title}" (${s.agent})?`, {
+    const ok = await api.confirm({
       title: "Delete session",
-      kind: "warning",
+      message: `Delete "${s.title}" (${s.agent})?`,
       okLabel: "Delete",
     })
     if (!ok) return

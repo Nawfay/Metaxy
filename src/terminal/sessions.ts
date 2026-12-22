@@ -8,7 +8,7 @@ import { api } from "@/lib/api"
 import { buildCliCommand, buildForkCommand, getCli, inferCli, shellQuote } from "@/lib/clis"
 import type { Prefs } from "@/lib/settings"
 import { basename, storage, uid } from "@/lib/utils"
-import { get, set, toast, type LiveSessionInfo, type Session, type SessionRuntime } from "@/store"
+import { get, set, toast, updatePrefs, type LiveSessionInfo, type Session, type SessionRuntime } from "@/store"
 
 type Live = {
   ptyId: string
@@ -815,6 +815,29 @@ function removeSession(id: string) {
 
 export function closeSession(id: string) {
   removeSession(id)
+}
+
+/** Confirms before closing a tab with a running foreground process (respects `confirmCloseRunning` + offers "Don't ask again"). */
+export async function confirmCloseSession(id: string) {
+  const { sessions, runtime, prefs } = get()
+  const s = sessions.find((x) => x.id === id)
+  if (!s || s.draft) {
+    closeSession(id)
+    return
+  }
+  const fg = runtime[id]?.fg
+  if (prefs.confirmCloseRunning && fg) {
+    const res = await api.confirmWithSuppress({
+      title: "Close tab",
+      message: `${fg} is still running in ${s.title}. Close it anyway?`,
+      okLabel: "Close",
+      cancelLabel: "Cancel",
+      suppressLabel: "Don't ask again",
+    })
+    if (!res.confirmed) return
+    if (res.suppress) updatePrefs({ confirmCloseRunning: false })
+  }
+  closeSession(id)
 }
 
 /** Kills a single live terminal by ID (works from Home or any repo). */

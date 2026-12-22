@@ -32,6 +32,11 @@ export function MediaView({ path }: { path: string }) {
     setFailed(false)
   }, [path])
 
+  // If an empty/in-progress file is written to disk while open, retry decoding automatically.
+  useEffect(() => {
+    setFailed(false)
+  }, [tick])
+
   useEffect(() => {
     if (kind !== "video") return
     let alive = true
@@ -59,7 +64,11 @@ export function MediaView({ path }: { path: string }) {
             className="max-h-[60%] max-w-full rounded-lg border object-contain shadow-lg"
           />
         )}
-        <p>This media format can&apos;t be played inline in WebKit.</p>
+        <p>
+          {kind === "image"
+            ? "Couldn't display this image (the file may be empty or corrupted)."
+            : "This media format can't be played inline in WebKit."}
+        </p>
         <Button size="sm" variant="outline" onClick={() => void api.openExternal(path)}>
           <ExternalLink className="!size-3.5" />
           Open in default app

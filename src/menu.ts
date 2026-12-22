@@ -4,11 +4,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { api } from "@/lib/api"
 import { syncClisFromStorage } from "@/lib/clis"
 import { getKeybind, onKeybindsChange, syncKeybindsFromStorage, type KeybindId } from "@/lib/keybinds"
-import { ask } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { basename, relative, tildify } from "@/lib/utils"
 import { get, set, setTheme, showTab, syncSharedSettingsFromStorage, toast, useStore, worktreeFor } from "@/store"
-import { closeSession, cycleSession, liveTerminal, newSession, openLauncherTab } from "@/terminal/sessions"
+import { confirmCloseSession, cycleSession, liveTerminal, newSession, openLauncherTab } from "@/terminal/sessions"
 import { checkForUpdates } from "@/updater"
 import {
   closeRepo,
@@ -66,17 +65,9 @@ export async function newShellHere() {
 
 /** ⌘W closes whatever you're looking at: an editor tab, else a terminal tab. */
 async function closeTab() {
-  const { focusArea, current, activeSession, runtime, sessions } = get()
+  const { focusArea, current, activeSession } = get()
   if (focusArea === "editor" && current) return editor.close(current)
-  if (activeSession) {
-    const fg = runtime[activeSession]?.fg
-    if (fg) {
-      const title = sessions.find((s) => s.id === activeSession)?.title ?? "this tab"
-      if (!(await ask(`${fg} is still running in ${title}. Close it anyway?`, { title: "Close tab", kind: "warning", okLabel: "Close" })))
-        return
-    }
-    return closeSession(activeSession)
-  }
+  if (activeSession) return confirmCloseSession(activeSession)
   if (current) return editor.close(current)
 }
 

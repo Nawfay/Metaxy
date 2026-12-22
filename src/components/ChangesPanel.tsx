@@ -1,4 +1,3 @@
-import { ask } from "@tauri-apps/plugin-dialog"
 import { ArrowDown, ArrowUp, ChevronRight, GitBranch, GitCommitHorizontal, Minus, MoreHorizontal, Plus, RefreshCw, Undo2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
@@ -203,7 +202,13 @@ function OperationBanner({ wt }: { wt: string }) {
           size="sm"
           variant="outline"
           onClick={async () => {
-            if (await ask(`Abort the ${op.kind}? Your branch goes back to how it was before it started.`, { title: "Abort", kind: "warning", okLabel: "Abort" }))
+            if (
+              await api.confirm({
+                title: "Abort",
+                message: `Abort the ${op.kind}? Your branch goes back to how it was before it started.`,
+                okLabel: "Abort",
+              })
+            )
               void gitAction("aborting", () => api.abortOp(root, wt), { undoable: true })
           }}
         >
@@ -795,9 +800,9 @@ export function ChangesPanel() {
                   title="Discard all changes"
                   onClick={async () => {
                     if (
-                      await ask(`Discard all ${plural(st.files.length, "uncommitted change")}, staged or not? Git › Undo brings them back.`, {
+                      await api.confirm({
                         title: "Discard",
-                        kind: "warning",
+                        message: `Discard all ${plural(st.files.length, "uncommitted change")}, staged or not? Git › Undo brings them back.`,
                         okLabel: "Discard",
                       })
                     )

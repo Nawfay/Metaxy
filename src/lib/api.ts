@@ -75,20 +75,34 @@ export const api = {
   registerRepo: (root: string | null) => invoke<void>("register_repo", { root }),
   cliStatus: () => invoke<{ installed: boolean; path: string }>("cli_status"),
   installCli: () => invoke<string>("install_cli"),
-  confirmWithSuppress: (opts: {
-    title: string
-    message: string
-    okLabel: string
-    cancelLabel?: string
-    suppressLabel?: string
-  }) =>
-    invoke<{ confirmed: boolean; suppress: boolean }>("confirm_with_suppress", {
-      title: opts.title,
-      message: opts.message,
-      okLabel: opts.okLabel,
-      cancelLabel: opts.cancelLabel ?? "Cancel",
-      suppressLabel: opts.suppressLabel ?? "Don't ask again",
-    }),
+  confirmWithSuppress: (() => {
+    let inFlight = false
+    return async (opts: {
+      title: string
+      message: string
+      okLabel: string
+      cancelLabel?: string
+      suppressLabel?: string
+    }) => {
+      if (inFlight) return { confirmed: false, suppress: false }
+      inFlight = true
+      try {
+        return await invoke<{ confirmed: boolean; suppress: boolean }>("confirm_with_suppress", {
+          title: opts.title,
+          message: opts.message,
+          okLabel: opts.okLabel,
+          cancelLabel: opts.cancelLabel ?? "Cancel",
+          suppressLabel: opts.suppressLabel ?? "Don't ask again",
+        })
+      } finally {
+        inFlight = false
+      }
+    }
+  })(),
+  confirm: async (opts: { title: string; message: string; okLabel: string; cancelLabel?: string }) => {
+    const res = await api.confirmWithSuppress({ ...opts, suppressLabel: "" })
+    return res.confirmed
+  },
 
   listDir: (dir: string) => invoke<Entry[]>("list_dir", { dir }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
