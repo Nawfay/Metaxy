@@ -2,6 +2,7 @@ import { getVersion } from "@tauri-apps/api/app"
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { api } from "@/lib/api"
+import { handleCopy, handleCut, handlePaste, handleSelectAll } from "@/lib/clipboard"
 import { syncClisFromStorage } from "@/lib/clis"
 import { getKeybind, onKeybindsChange, syncKeybindsFromStorage, type KeybindId } from "@/lib/keybinds"
 import { editor } from "@/editor/controller"
@@ -144,10 +145,10 @@ export async function installMenu() {
       await PredefinedMenuItem.new({ item: "Undo" }),
       await PredefinedMenuItem.new({ item: "Redo" }),
       await sep(),
-      await PredefinedMenuItem.new({ item: "Cut" }),
-      await PredefinedMenuItem.new({ item: "Copy" }),
-      await PredefinedMenuItem.new({ item: "Paste" }),
-      await PredefinedMenuItem.new({ item: "SelectAll" }),
+      await item("Cut", () => void handleCut(), "CmdOrCtrl+X"),
+      await item("Copy", () => void handleCopy(), "CmdOrCtrl+C"),
+      await item("Paste", () => void handlePaste(), "CmdOrCtrl+V"),
+      await item("Select All", () => handleSelectAll(), "CmdOrCtrl+A"),
       await sep(),
       await need(boundItem("find", "Find", () => editor.find())),
       await need(

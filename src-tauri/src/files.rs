@@ -284,16 +284,22 @@ pub fn trash_path(path: String) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-pub fn reveal(path: String) -> Result<(), String> {
-    Command::new("open").args(["-R", &path]).spawn().map_err(|e| e.to_string())?;
+fn spawn_and_reap_open(args: &[&str]) -> Result<(), String> {
+    let mut child = Command::new("open").args(args).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
 #[tauri::command]
+pub fn reveal(path: String) -> Result<(), String> {
+    spawn_and_reap_open(&["-R", &path])
+}
+
+#[tauri::command]
 pub fn open_external(target: String) -> Result<(), String> {
-    Command::new("open").arg(&target).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    spawn_and_reap_open(&[&target])
 }
 
 /// Generates (and caches) a PNG poster thumbnail for a video using macOS QuickLook (`qlmanage`)
@@ -408,30 +414,9 @@ pub struct ClipboardFiles {
 pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        use objc2::rc::Retained;
-        use objc2::runtime::ProtocolObject;
-        use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
-        use objc2_foundation::{NSArray, NSString, NSURL};
-
-        let objs: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
-            .into_iter()
-            .filter(|p| Path::new(p).exists())
-            .map(|p| {
-                let ns = NSString::from_str(&p);
-                let url = NSURL::fileURLWithPath(&ns);
-                ProtocolObject::from_retained(url)
-            })
-            .collect();
-        if objs.is_empty() {
-            return Err("no existing files to copy".into());
-        }
-        let array = NSArray::from_retained_slice(&objs);
+        use objc2_app_kit::NSPasteboard;
         let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        if !pb.writeObjects(&array) {
-            return Err("failed to write files to clipboard".into());
-        }
-        return Ok(());
+        return write_files_to_pasteboard(&pb, &paths);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -441,39 +426,76 @@ pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn write_files_to_pasteboard(pb: &objc2_app_kit::NSPasteboard, paths: &[String]) -> Result<(), String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::NSPasteboardWriting;
+    use objc2_foundation::{NSArray, NSString, NSURL};
+
+    let objs: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
+        .iter()
+        .filter(|p| Path::new(p).exists())
+        .map(|p| {
+            let ns = NSString::from_str(p);
+            let url = NSURL::fileURLWithPath(&ns);
+            ProtocolObject::from_retained(url)
+        })
+        .collect();
+    if objs.is_empty() {
+        return Err("no existing files to copy".into());
+    }
+    let array = NSArray::from_retained_slice(&objs);
+    pb.clearContents();
+    if !pb.writeObjects(&array) {
+        return Err("failed to write files to clipboard".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn read_files_from_pasteboard(pb: &objc2_app_kit::NSPasteboard) -> ClipboardFiles {
+    use objc2_app_kit::NSPasteboardTypeFileURL;
+    use objc2_foundation::NSURL;
+
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(items) = pb.pasteboardItems() {
+        for item in items.iter() {
+            if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
+                let resolved = NSURL::URLWithString(&url_str)
+                    .and_then(|u| u.filePathURL().or(Some(u)))
+                    .and_then(|u| u.path())
+                    .map(|p| p.to_string());
+                if let Some(path) = resolved {
+                    if Path::new(&path).exists() && seen.insert(path.clone()) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+    }
+
+    let has_image = paths.is_empty()
+        && pb.types().is_some_and(|types| {
+            types.iter().any(|t| {
+                let s = t.to_string();
+                matches!(s.as_str(), "public.png" | "public.tiff" | "public.jpeg")
+            })
+        });
+
+    ClipboardFiles { paths, has_image }
+}
+
 /// Reads file/folder paths (and whether an image is available) from the native OS clipboard.
 #[tauri::command]
 pub fn read_clipboard_files() -> Result<ClipboardFiles, String> {
     #[cfg(target_os = "macos")]
     {
-        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
-        use objc2_foundation::NSURL;
-
+        use objc2_app_kit::NSPasteboard;
         let pb = NSPasteboard::generalPasteboard();
-        let mut paths = Vec::new();
-        let mut seen = HashSet::new();
-
-        if let Some(items) = pb.pasteboardItems() {
-            for item in items.iter() {
-                if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
-                    let resolved = NSURL::URLWithString(&url_str)
-                        .and_then(|u| u.filePathURL().or(Some(u)))
-                        .and_then(|u| u.path())
-                        .map(|p| p.to_string());
-                    if let Some(path) = resolved {
-                        if Path::new(&path).exists() && seen.insert(path.clone()) {
-                            paths.push(path);
-                        }
-                    }
-                }
-            }
-        }
-
-        let has_image = paths.is_empty()
-            && (pb.dataForType(unsafe { NSPasteboardTypePNG }).is_some()
-                || pb.dataForType(unsafe { NSPasteboardTypeTIFF }).is_some());
-
-        return Ok(ClipboardFiles { paths, has_image });
+        return Ok(read_files_from_pasteboard(&pb));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -482,59 +504,106 @@ pub fn read_clipboard_files() -> Result<ClipboardFiles, String> {
     }
 }
 
-/// Saves a clipboard screenshot / copied image into `dest_dir` as `pasted-image.png`.
+/// Saves a clipboard screenshot / copied image into `dest_dir` as `pasted-image.png`,
+/// or into `/tmp/metaxy-clipboard/image-<ts>.png` when `dest_dir` is `None` (for terminal paste).
 #[tauri::command]
-pub async fn paste_clipboard_image(dest_dir: String) -> Result<Option<String>, String> {
+pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+        use objc2_foundation::NSString;
 
-        let (png_bytes, tiff_bytes) = {
-            let pb = NSPasteboard::generalPasteboard();
-            let png = pb.dataForType(unsafe { NSPasteboardTypePNG }).map(|d| d.to_vec());
-            let tiff = if png.is_none() {
-                pb.dataForType(unsafe { NSPasteboardTypeTIFF }).map(|d| d.to_vec())
-            } else {
-                None
-            };
-            (png, tiff)
-        };
-        if png_bytes.is_none() && tiff_bytes.is_none() {
-            return Ok(None);
+        enum ClipImg {
+            Png(Vec<u8>),
+            Jpeg(Vec<u8>),
+            Tiff(Vec<u8>),
         }
 
+        let img = {
+            let pb = NSPasteboard::generalPasteboard();
+            let jpeg_type = NSString::from_str("public.jpeg");
+            if let Some(d) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
+                Some(ClipImg::Png(d.to_vec()))
+            } else if let Some(d) = pb.dataForType(&jpeg_type) {
+                Some(ClipImg::Jpeg(d.to_vec()))
+            } else if let Some(d) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
+                Some(ClipImg::Tiff(d.to_vec()))
+            } else {
+                None
+            }
+        };
+        let Some(img) = img else {
+            return Ok(None);
+        };
+
         return blocking(move || {
-            let target_dir = PathBuf::from(&dest_dir);
-            if !target_dir.is_dir() {
-                return Err("destination folder doesn't exist".into());
-            }
-            let mut dest = target_dir.join("pasted-image.png");
-            let mut n = 2u32;
-            while dest.exists() {
-                dest = target_dir.join(format!("pasted-image-{n}.png"));
-                n += 1;
-            }
-            if let Some(bytes) = png_bytes {
-                fs::write(&dest, bytes).map_err(|e| e.to_string())?;
-                return Ok(Some(dest.to_string_lossy().into_owned()));
-            }
-            if let Some(bytes) = tiff_bytes {
-                let tmp = std::env::temp_dir().join(format!("metaxy-paste-{}.tiff", std::process::id()));
-                fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-                let out = Command::new("/usr/bin/sips")
-                    .args(["-s", "format", "png"])
-                    .arg(&tmp)
-                    .arg("--out")
-                    .arg(&dest)
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                let _ = fs::remove_file(&tmp);
-                if out.status.success() && dest.is_file() {
-                    return Ok(Some(dest.to_string_lossy().into_owned()));
+            let ext = match &img {
+                ClipImg::Jpeg(_) => "jpg",
+                ClipImg::Png(_) | ClipImg::Tiff(_) => "png",
+            };
+            let dest = if let Some(dir) = dest_dir {
+                let target_dir = PathBuf::from(&dir);
+                if !target_dir.is_dir() {
+                    return Err("destination folder doesn't exist".into());
                 }
-                return Err("couldn't convert clipboard image to PNG".into());
+                let mut candidate = target_dir.join(format!("pasted-image.{ext}"));
+                let mut n = 2u32;
+                while candidate.exists() {
+                    candidate = target_dir.join(format!("pasted-image-{n}.{ext}"));
+                    n += 1;
+                }
+                candidate
+            } else {
+                let temp_dir = PathBuf::from("/tmp/metaxy-clipboard");
+                fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+                // Prune temp clipboard images older than 24h so /tmp never accumulates stale screenshots.
+                if let Ok(entries) = fs::read_dir(&temp_dir) {
+                    let cutoff = std::time::SystemTime::now()
+                        .checked_sub(std::time::Duration::from_secs(24 * 3600));
+                    if let Some(cutoff) = cutoff {
+                        for entry in entries.flatten() {
+                            if let Ok(meta) = entry.metadata() {
+                                if meta.modified().map(|m| m < cutoff).unwrap_or(false) {
+                                    let _ = fs::remove_file(entry.path());
+                                }
+                            }
+                        }
+                    }
+                }
+                let ms = std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                temp_dir.join(format!("image-{ms}.{ext}"))
+            };
+
+            match img {
+                ClipImg::Png(bytes) | ClipImg::Jpeg(bytes) => {
+                    fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+                    Ok(Some(dest.to_string_lossy().into_owned()))
+                }
+                ClipImg::Tiff(bytes) => {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let tmp = std::env::temp_dir().join(format!("metaxy-paste-{}-{ms}.tiff", std::process::id()));
+                    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+                    let out = Command::new("/usr/bin/sips")
+                        .args(["-s", "format", "png"])
+                        .arg(&tmp)
+                        .arg("--out")
+                        .arg(&dest)
+                        .output()
+                        .map_err(|e| e.to_string())?;
+                    let _ = fs::remove_file(&tmp);
+                    if out.status.success() && dest.is_file() {
+                        Ok(Some(dest.to_string_lossy().into_owned()))
+                    } else {
+                        Err("couldn't convert clipboard image to PNG".into())
+                    }
+                }
             }
-            Ok(None)
         })
         .await;
     }
@@ -569,4 +638,38 @@ pub fn notes_save(app: AppHandle, key: String, data: String) -> Result<(), Strin
     let tmp = file.with_extension("json.tmp");
     fs::write(&tmp, data).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &file).map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::NSData;
+
+    #[test]
+    fn pasteboard_roundtrips_file_urls_with_spaces_and_detects_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("screen shot 1.png");
+        let f2 = dir.path().join("main.gd");
+        fs::write(&f1, b"png").unwrap();
+        fs::write(&f2, b"gd").unwrap();
+
+        let pb = NSPasteboard::pasteboardWithUniqueName();
+        let inputs = vec![f1.to_string_lossy().into_owned(), f2.to_string_lossy().into_owned()];
+        write_files_to_pasteboard(&pb, &inputs).unwrap();
+
+        let got = read_files_from_pasteboard(&pb);
+        assert_eq!(got.paths.len(), 2);
+        assert_eq!(fs::canonicalize(&got.paths[0]).unwrap(), fs::canonicalize(&f1).unwrap());
+        assert_eq!(fs::canonicalize(&got.paths[1]).unwrap(), fs::canonicalize(&f2).unwrap());
+        assert!(!got.has_image);
+
+        // Now write raw PNG image bytes (no file URLs) and confirm image detection works.
+        pb.clearContents();
+        let png = NSData::with_bytes(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert!(pb.setData_forType(Some(&png), unsafe { NSPasteboardTypePNG }));
+        let got_img = read_files_from_pasteboard(&pb);
+        assert!(got_img.paths.is_empty());
+        assert!(got_img.has_image);
+    }
 }

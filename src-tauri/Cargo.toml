@@ -1,6 +1,6 @@
 [package]
 name = "metaxy"
-version = "0.1.7"
+version = "0.1.8"
 description = "A lean editor for working alongside terminal agents"
 license = "MIT"
 edition = "2021"
@@ -38,7 +38,7 @@ tauri-plugin-updater = "2"
 [target."cfg(target_os = \"macos\")".dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSButton", "NSControl", "NSCell", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSCell", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSView"] }
 
 [dev-dependencies]
 tempfile = "3"

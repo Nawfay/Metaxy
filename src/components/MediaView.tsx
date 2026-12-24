@@ -16,7 +16,9 @@ function formatDuration(sec: number): string {
 
 export function MediaView({ path }: { path: string }) {
   const kind = mediaKind(path)
-  const tick = useStore((s) => s.treeTick)
+  const treeTick = useStore((s) => s.treeTick)
+  const dirtyDirs = useStore((s) => s.dirtyDirs)
+  const [version, setVersion] = useState(0)
   const [zoom, setZoom] = useState<number | "fit">("fit")
   const [checker, setChecker] = useState(false)
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
@@ -25,6 +27,7 @@ export function MediaView({ path }: { path: string }) {
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
+    setVersion(0)
     setZoom("fit")
     setDims(null)
     setDuration(null)
@@ -32,10 +35,14 @@ export function MediaView({ path }: { path: string }) {
     setFailed(false)
   }, [path])
 
-  // If an empty/in-progress file is written to disk while open, retry decoding automatically.
+  // Only bust cache / retry decode when THIS media file itself changed on disk (not on unrelated repo edits).
   useEffect(() => {
-    setFailed(false)
-  }, [tick])
+    if (treeTick === 0) return
+    if (dirtyDirs.includes(path)) {
+      setVersion((v) => v + 1)
+      setFailed(false)
+    }
+  }, [treeTick, dirtyDirs, path])
 
   useEffect(() => {
     if (kind !== "video") return
@@ -49,10 +56,10 @@ export function MediaView({ path }: { path: string }) {
     return () => {
       alive = false
     }
-  }, [path, kind, tick])
+  }, [path, kind, version])
 
-  // Cache-bust on fs changes so agent-regenerated PNGs/SVGs/videos refresh live.
-  const src = useMemo(() => `${convertFileSrc(path)}?v=${tick}`, [path, tick])
+  // Cache-bust only when this specific file changed so agent-regenerated PNGs/SVGs/videos refresh live without bloating WebKit's image cache.
+  const src = useMemo(() => (version === 0 ? convertFileSrc(path) : `${convertFileSrc(path)}?v=${version}`), [path, version])
 
   if (failed) {
     return (

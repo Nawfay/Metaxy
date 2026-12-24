@@ -103,6 +103,7 @@ export const api = {
     const res = await api.confirmWithSuppress({ ...opts, suppressLabel: "" })
     return res.confirmed
   },
+  nativeEditAction: (action: "copy" | "cut" | "paste" | "selectAll") => invoke<void>("native_edit_action", { action }),
 
   listDir: (dir: string) => invoke<Entry[]>("list_dir", { dir }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
@@ -123,7 +124,7 @@ export const api = {
   readClipboard: () => invoke<string>("read_clipboard"),
   copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
   readClipboardFiles: () => invoke<{ paths: string[]; hasImage: boolean }>("read_clipboard_files"),
-  pasteClipboardImage: (destDir: string) => invoke<string | null>("paste_clipboard_image", { destDir }),
+  pasteClipboardImage: (destDir?: string | null) => invoke<string | null>("paste_clipboard_image", { destDir: destDir ?? null }),
   notesLoad: (key: string) => invoke<string>("notes_load", { key }),
   notesSave: (key: string, data: string) => invoke<void>("notes_save", { key, data }),
   searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean, limit = 2000) =>

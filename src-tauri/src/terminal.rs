@@ -42,14 +42,21 @@ pub struct Terminals {
     sessions: Mutex<HashMap<String, Session>>,
 }
 
+fn kill_and_reap(mut child: Box<dyn Child + Send + Sync>) {
+    let _ = child.kill();
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
 impl Terminals {
     /// Ends every terminal a window owns (the window closed).
     pub fn kill_owned_by(&self, label: &str) {
         if let Ok(mut map) = self.sessions.lock() {
             let ids: Vec<String> = map.iter().filter(|(_, s)| s.owner == label).map(|(k, _)| k.clone()).collect();
             for id in ids {
-                if let Some(mut s) = map.remove(&id) {
-                    let _ = s.child.kill();
+                if let Some(s) = map.remove(&id) {
+                    kill_and_reap(s.child);
                 }
             }
         }
@@ -57,8 +64,8 @@ impl Terminals {
 
     pub fn kill_all(&self) {
         if let Ok(mut map) = self.sessions.lock() {
-            for (_, mut s) in map.drain() {
-                let _ = s.child.kill();
+            for (_, s) in map.drain() {
+                kill_and_reap(s.child);
             }
         }
     }
@@ -229,8 +236,8 @@ pub async fn term_resize(state: State<'_, crate::AppState>, id: String, cols: u1
 #[tauri::command]
 pub fn term_kill(state: State<'_, crate::AppState>, id: String) -> Result<(), String> {
     let session = state.terminals.sessions.lock().map_err(|e| e.to_string())?.remove(&id);
-    if let Some(mut s) = session {
-        let _ = s.child.kill();
+    if let Some(s) = session {
+        kill_and_reap(s.child);
     }
     Ok(())
 }

@@ -296,12 +296,7 @@ function wire() {
     if (text) {
       pasteInto(s.activeSession, text)
     } else {
-      void api
-        .readClipboard()
-        .then((clip) => {
-          if (clip) pasteInto(s.activeSession!, clip)
-        })
-        .catch(() => {})
+      void import("@/lib/clipboard").then(({ pasteClipboardIntoTerminal }) => pasteClipboardIntoTerminal(s.activeSession!))
     }
   })
   setInterval(async () => {
@@ -470,12 +465,7 @@ async function attach(session: Session, command: string | null) {
     if (text) {
       term.paste(text)
     } else {
-      void api
-        .readClipboard()
-        .then((clip) => {
-          if (clip) term.paste(clip)
-        })
-        .catch(() => {})
+      void import("@/lib/clipboard").then(({ pasteClipboardIntoTerminal }) => pasteClipboardIntoTerminal(session.id))
     }
     if (term.textarea) term.textarea.value = ""
   }

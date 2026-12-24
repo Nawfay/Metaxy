@@ -415,6 +415,39 @@ pub async fn confirm_with_suppress(
     }
 }
 
+/// Forwards standard Cocoa editing selectors (`copy:`, `cut:`, `paste:`, `selectAll:`)
+/// to the macOS First Responder when a native panel/sheet (e.g. NSOpenPanel) has focus.
+#[tauri::command]
+pub fn native_edit_action(app: AppHandle, action: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::sel;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::MainThreadMarker;
+
+        let selector = match action.as_str() {
+            "copy" => sel!(copy:),
+            "cut" => sel!(cut:),
+            "paste" => sel!(paste:),
+            "selectAll" => sel!(selectAll:),
+            _ => return Ok(()),
+        };
+        let _ = app.run_on_main_thread(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                let ns_app = NSApplication::sharedApplication(mtm);
+                unsafe {
+                    ns_app.sendAction_to_from(selector, None, None);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, action);
+    }
+    Ok(())
+}
+
 fn mxy_link_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME not set")?;
     Ok(PathBuf::from(home).join(".local/bin/mxy"))

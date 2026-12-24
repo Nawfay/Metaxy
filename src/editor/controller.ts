@@ -1,4 +1,4 @@
-import { indentWithTab } from "@codemirror/commands"
+import { indentWithTab, selectAll as selectAllCmd } from "@codemirror/commands"
 import { LanguageDescription, indentUnit } from "@codemirror/language"
 import { languages as builtinLanguages } from "@codemirror/language-data"
 
@@ -321,7 +321,11 @@ class Controller {
     set((s) => {
       const diffs = { ...s.diffs }
       delete diffs[path]
-      return { files: rest, current: next, diffs, editorOpen: rest.length > 0 ? s.editorOpen : false }
+      const previewOverrides = { ...s.previewOverrides }
+      delete previewOverrides[path]
+      const fileErrors = { ...s.fileErrors }
+      delete fileErrors[path]
+      return { files: rest, current: next, diffs, previewOverrides, fileErrors, editorOpen: rest.length > 0 ? s.editorOpen : false }
     })
     if (this.current === path) this.current = null
     if (next) this.show(next)
@@ -334,7 +338,7 @@ class Controller {
     this.scroll.clear()
     this.current = null
     this.view?.setState(EditorState.create({ extensions: [editorTheme] }))
-    set({ files: [], current: null, dirty: {}, diskChanged: {}, diffs: {}, fileErrors: {}, commitPreview: null })
+    set({ files: [], current: null, dirty: {}, diskChanged: {}, diffs: {}, previewOverrides: {}, fileErrors: {}, commitPreview: null })
   }
 
   /** Follows a rename or move so open buffers, disk snapshots, scroll, and autosave timers keep working cleanly. */
@@ -390,6 +394,47 @@ class Controller {
 
   focus() {
     this.view?.focus()
+  }
+
+  hasFocus(): boolean {
+    return !!this.view?.hasFocus
+  }
+
+  isVisible(): boolean {
+    return !!this.view && this.view.dom.isConnected && this.view.dom.offsetParent !== null
+  }
+
+  selectedText(): string {
+    const view = this.view
+    if (!view) return ""
+    const parts: string[] = []
+    for (const r of view.state.selection.ranges) {
+      if (!r.empty) parts.push(view.state.sliceDoc(r.from, r.to))
+    }
+    return parts.join("\n")
+  }
+
+  cutSelection(): string {
+    const view = this.view
+    if (!view || view.state.readOnly) return ""
+    const text = this.selectedText()
+    if (!text) return ""
+    view.dispatch(view.state.replaceSelection(""), { scrollIntoView: true, userEvent: "delete.cut" })
+    return text
+  }
+
+  pasteText(text: string): boolean {
+    const view = this.view
+    if (!view || !text || view.state.readOnly) return false
+    view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" })
+    view.focus()
+    return true
+  }
+
+  selectAll(): boolean {
+    const view = this.view
+    if (!view) return false
+    return selectAllCmd(view)
   }
 
   selection(): { text: string; line: number } | null {

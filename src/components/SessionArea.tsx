@@ -17,6 +17,7 @@ import { CliIcon } from "@/components/CliIcon"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/modal"
 import { api, type DiscoveredSession } from "@/lib/api"
+import { pasteClipboardIntoTerminal } from "@/lib/clipboard"
 import { buildCliCommand, getCli, inferCli, useClis, type Cli } from "@/lib/clis"
 import { popup } from "@/lib/contextMenu"
 import { formatAccelerator, useKeybinds } from "@/lib/keybinds"
@@ -37,7 +38,6 @@ import {
   newSession,
   onTerminalSelection,
   openLauncherTab,
-  pasteInto,
   renameSession,
   wakeSession,
 } from "@/terminal/sessions"
@@ -783,10 +783,7 @@ export function SessionArea() {
       {
         label: "Paste",
         action: () => {
-          void api
-            .readClipboard()
-            .then((txt) => txt && pasteInto(active.id, txt))
-            .catch(() => {})
+          void pasteClipboardIntoTerminal(active.id)
         },
       },
       "-",

@@ -49,6 +49,7 @@ pub fn run() {
             windows::cli_status,
             windows::install_cli,
             windows::confirm_with_suppress,
+            windows::native_edit_action,
             files::list_dir,
             files::list_files,
             files::read_text,

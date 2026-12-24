@@ -2,6 +2,7 @@ import { ChevronRight, FilePlus, Folder, FolderPlus, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
+import { registerFileTreeClipboard, setFileTreeActive } from "@/lib/clipboard"
 import { popup } from "@/lib/contextMenu"
 import { startNativeFileDrag } from "@/lib/nativeDrag"
 import { matchesHiddenPattern } from "@/lib/settings"
@@ -112,7 +113,8 @@ export function FileTree() {
   const clipActionsRef = useRef<{
     copy: (cut: boolean) => void
     paste: (forceMove?: boolean) => void
-  }>({ copy: () => {}, paste: () => {} })
+    selectAll: () => void
+  }>({ copy: () => {}, paste: () => {}, selectAll: () => {} })
 
   const storeKey = `metaxy:expanded:${root}`
 
@@ -251,42 +253,14 @@ export function FileTree() {
     return out
   }, [selected, visibleEntries])
 
-  // Catch native macOS Edit › Copy / Cut / Paste DOM clipboard events when focus is inside the file tree.
+  // Register FileTree clipboard handlers with the unified Edit menu router (`⌘C`, `⌘X`, `⌘V`, `⌘A`).
   useEffect(() => {
-    const isTreeFocused = () => {
-      const el = document.activeElement as HTMLElement | null
-      if (!el || !treeRef.current?.contains(el)) return false
-      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable) return false
-      const sel = window.getSelection()
-      if (sel && !sel.isCollapsed) return false
-      return true
-    }
-    const onCopy = (e: ClipboardEvent) => {
-      if (!isTreeFocused()) return
-      e.preventDefault()
-      e.stopPropagation()
-      clipActionsRef.current.copy(false)
-    }
-    const onCut = (e: ClipboardEvent) => {
-      if (!isTreeFocused()) return
-      e.preventDefault()
-      e.stopPropagation()
-      clipActionsRef.current.copy(true)
-    }
-    const onPaste = (e: ClipboardEvent) => {
-      if (!isTreeFocused()) return
-      e.preventDefault()
-      e.stopPropagation()
-      clipActionsRef.current.paste(false)
-    }
-    window.addEventListener("copy", onCopy, true)
-    window.addEventListener("cut", onCut, true)
-    window.addEventListener("paste", onPaste, true)
-    return () => {
-      window.removeEventListener("copy", onCopy, true)
-      window.removeEventListener("cut", onCut, true)
-      window.removeEventListener("paste", onPaste, true)
-    }
+    registerFileTreeClipboard({
+      copy: (cut) => clipActionsRef.current.copy(cut),
+      paste: (forceMove) => clipActionsRef.current.paste(forceMove),
+      selectAll: () => clipActionsRef.current.selectAll(),
+    })
+    return () => registerFileTreeClipboard(null)
   }, [])
 
   if (!root) return null
@@ -713,6 +687,7 @@ export function FileTree() {
       triggerClip(() => {
         void pasteIntoDir(keyboardPasteDir(), forceMove)
       }),
+    selectAll: () => setSelected(new Set(visibleEntries.map((v) => v.path))),
   }
 
   const pasteMenuLabel = (clip: { paths: string[]; hasImage: boolean }): string | null => {
@@ -879,11 +854,17 @@ export function FileTree() {
               <button
                 data-drop-dir={e.dir ? e.path : dirname(e.path)}
                 data-drop-folder={e.dir ? "1" : undefined}
-                onPointerDown={(ev) => startDrag(ev, { path: e.path, isDir: e.dir })}
+                onPointerDown={(ev) => {
+                  setFileTreeActive(true)
+                  treeRef.current?.focus({ preventScroll: true })
+                  startDrag(ev, { path: e.path, isDir: e.dir })
+                }}
                 onClick={(ev) => handleRowClick(ev, e)}
                 onContextMenu={(ev) => {
                   ev.preventDefault()
                   ev.stopPropagation()
+                  setFileTreeActive(true)
+                  treeRef.current?.focus({ preventScroll: true })
                   void menu(e)
                 }}
                 style={{ paddingLeft: 8 + depth * 12 }}
