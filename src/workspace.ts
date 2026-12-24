@@ -2,8 +2,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { editor } from "@/editor/controller"
 import { api, type Check, type LandStrategy, type OpResult, type Status } from "@/lib/api"
 import { getRepoSettings } from "@/lib/clis"
-import { basename, dirname, relative, storage, uid, within } from "@/lib/utils"
-import { get, set, showTab, toast, worktreeFor, type Note } from "@/store"
+import { basename, dirname, plural, relative, storage, uid, within } from "@/lib/utils"
+import { get, set, showTab, toast, worktreeFor, type GitOp, type Note } from "@/store"
 import { enterHome, newSession, restoreSessions } from "@/terminal/sessions"
 
 // ---------------------------------------------------------------- recents
@@ -43,6 +43,7 @@ export async function openRepo(path: string) {
     branches: [],
     checks: {},
     target: null,
+    lastFetchedAt: null,
   })
   remember(info.root)
   void api.registerRepo(info.root)
@@ -57,7 +58,7 @@ export async function openRepo(path: string) {
 export async function closeRepo() {
   await editor.closeAll()
   enterHome() // keeps live terminals running while on Home
-  set({ repo: null, active: null, worktrees: [], statuses: {}, branches: [], checks: {}, target: null, notes: [] })
+  set({ repo: null, active: null, worktrees: [], statuses: {}, branches: [], checks: {}, target: null, lastFetchedAt: null, notes: [] })
   watched = ""
   await api.watch([], null).catch(() => {})
   void api.registerRepo(null)
@@ -179,8 +180,12 @@ export function setTarget(target: string) {
 }
 
 /** Runs a git action with a busy indicator, a toast, and an undo button for destructive ones. */
-export async function gitAction<T>(label: string, fn: () => Promise<T>, opts: { undoable?: boolean } = {}): Promise<T | null> {
-  set({ gitBusy: label })
+export async function gitAction<T>(
+  label: string,
+  fn: () => Promise<T>,
+  opts: { undoable?: boolean; op?: GitOp } = {},
+): Promise<T | null> {
+  set({ gitBusy: label, gitOp: opts.op ?? "other" })
   try {
     const res = await fn()
     const r = res as unknown as OpResult | string | undefined
@@ -197,23 +202,86 @@ export async function gitAction<T>(label: string, fn: () => Promise<T>, opts: { 
     toast(String(e), { error: true })
     return null
   } finally {
-    set({ gitBusy: null })
+    set({ gitBusy: null, gitOp: null })
     await refreshGit()
   }
+}
+
+export async function pullGit(wt?: string) {
+  const root = get().repo?.root
+  const targetWt = wt ?? get().active
+  if (!root || !targetWt) return
+  await gitAction("pulling", () => api.pull(root, targetWt), { undoable: true, op: "pull" })
+}
+
+export async function pushGit(wt?: string) {
+  const targetWt = wt ?? get().active
+  if (!targetWt) return
+  await gitAction("pushing", () => api.push(targetWt), { op: "push" })
+}
+
+let fetchInFlight: Promise<void> | null = null
+
+/** Fetches from remote and refreshes all git status. When `silent` is true (auto-fetch), network errors are ignored quietly. */
+export function fetchGit(opts: { silent?: boolean } = {}): Promise<void> {
+  if (fetchInFlight) return fetchInFlight
+  const repo = get().repo
+  const wt = get().active
+  if (!repo || !repo.isGit || !wt) return refreshGit()
+
+  const silent = !!opts.silent
+  const started = Date.now()
+  fetchInFlight = (async () => {
+    set(silent ? { gitFetching: true } : { gitFetching: true, gitBusy: "fetching", gitOp: "fetch" })
+    try {
+      const result = await api.fetch(wt)
+      await refreshGit()
+      if (get().repo?.root !== repo.root) return
+      if (result !== "no remote") set({ lastFetchedAt: Date.now() })
+      if (!silent) {
+        const st = get().statuses[wt]
+        if (result === "no remote") {
+          toast("refreshed git status")
+        } else if (st && st.behind > 0) {
+          toast(`fetched · ${plural(st.behind, "commit")} to pull`, {
+            action: { label: "Pull", run: () => void pullGit(wt) },
+          })
+        } else {
+          toast("fetched · up to date")
+        }
+      }
+    } catch (e) {
+      await refreshGit()
+      if (!silent) toast(String(e), { error: true })
+    } finally {
+      // Keep manual spin visible briefly so even instant fetches give unmistakable feedback.
+      if (!silent) {
+        const elapsed = Date.now() - started
+        if (elapsed < 400) await new Promise((r) => setTimeout(r, 400 - elapsed))
+      }
+      set((s) => ({
+        gitFetching: false,
+        gitBusy: !silent && s.gitOp === "fetch" ? null : s.gitBusy,
+        gitOp: !silent && s.gitOp === "fetch" ? null : s.gitOp,
+      }))
+      fetchInFlight = null
+    }
+  })()
+  return fetchInFlight
 }
 
 export async function undoGit() {
   const root = get().repo?.root
   if (!root) return
   await editor.flush()
-  set({ gitBusy: "undoing" })
+  set({ gitBusy: "undoing", gitOp: "other" })
   try {
     const label = await api.undo(root)
     toast(`undid: ${label}`)
   } catch (e) {
     toast(String(e), { error: true })
   } finally {
-    set({ gitBusy: null })
+    set({ gitBusy: null, gitOp: null })
     await refreshGit()
   }
 }
@@ -329,7 +397,7 @@ export async function discardFiles(wt: string, files: string[]) {
 
 export async function commit(wt: string, message: string, all: boolean) {
   await editor.flush()
-  const res = await gitAction("committing", async () => `committed ${await api.commit(wt, message, all)}`)
+  const res = await gitAction("committing", async () => `committed ${await api.commit(wt, message, all)}`, { op: "commit" })
   return res !== null
 }
 

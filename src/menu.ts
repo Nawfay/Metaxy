@@ -12,10 +12,10 @@ import { confirmCloseSession, cycleSession, liveTerminal, newSession, openLaunch
 import { checkForUpdates } from "@/updater"
 import {
   closeRepo,
+  fetchGit,
   openFolder,
   pickFolder,
   recentRepos,
-  refreshGit,
   saveSelectionAsNote,
   syncWorktree,
   undoGit,
@@ -215,7 +215,7 @@ export async function installMenu() {
       await need(boundItem("undoGit", "Undo Last Git Action", () => void undoGit())),
       await need(item("Git History…", () => set({ dialog: { kind: "oplog" } }))),
       await sep(),
-      await need(boundItem("refreshGit", "Refresh", () => void refreshGit())),
+      await need(boundItem("refreshGit", "Fetch & Refresh", () => void fetchGit())),
     ],
   })
 

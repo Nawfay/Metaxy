@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ChevronRight, GitBranch, GitCommitHorizontal, Minus, MoreHorizontal, Plus, RefreshCw, Undo2 } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronRight, GitBranch, GitCommitHorizontal, Loader2, Minus, MoreHorizontal, Plus, RefreshCw, Undo2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { api, type BranchDiff, type Commit, type CommitDetails, type FileStatus } from "@/lib/api"
@@ -11,10 +11,13 @@ import {
   applyGitignore,
   commit,
   discardFiles,
+  fetchGit,
   gitAction,
   openCommitFileDiff,
   openDiff,
   openFile,
+  pullGit,
+  pushGit,
   refreshGit,
   syncWorktree,
   undoGit,
@@ -224,6 +227,7 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
   const ref = useRef<HTMLTextAreaElement>(null)
   const tick = useStore((s) => s.focusTick.commit)
   const op = useStore((s) => s.statuses[wt]?.operation)
+  const committing = useStore((s) => s.gitOp === "commit")
 
   useEffect(() => {
     if (tick) ref.current?.focus()
@@ -235,6 +239,7 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
   if (op || total === 0) return null
   const all = staged === 0
   const submit = async () => {
+    if (committing || !message.trim()) return
     if (await commit(wt, message, all)) setMessage("")
   }
   return (
@@ -253,8 +258,24 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
         placeholder="commit message"
         className="w-full resize-none rounded-md border bg-background px-2.5 py-1.5 text-[13px] placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring"
       />
-      <Button size="sm" variant="default" className="mt-1 w-full" disabled={!message.trim()} onClick={() => void submit()} title={`${mod}↵`}>
-        {all ? `commit all ${total}` : `commit ${staged} staged`}
+      <Button
+        size="sm"
+        variant="default"
+        className="mt-1 w-full"
+        disabled={committing || !message.trim()}
+        onClick={() => void submit()}
+        title={`${mod}↵`}
+      >
+        {committing ? (
+          <>
+            <Loader2 className="!size-3 animate-spin" />
+            committing…
+          </>
+        ) : all ? (
+          `commit all ${total}`
+        ) : (
+          `commit ${staged} staged`
+        )}
       </Button>
     </div>
   )
@@ -669,6 +690,10 @@ export function ChangesPanel() {
   const st = useStore((s) => (s.active ? s.statuses[s.active] : undefined))
   const isGit = useStore((s) => s.repo?.isGit)
   const root = useStore((s) => s.repo?.root)
+  const gitBusy = useStore((s) => s.gitBusy)
+  const gitOp = useStore((s) => s.gitOp)
+  const gitFetching = useStore((s) => s.gitFetching)
+  const lastFetchedAt = useStore((s) => s.lastFetchedAt)
   if (!wt || !root) return null
   if (!isGit) {
     return (
@@ -706,34 +731,54 @@ export function ChangesPanel() {
   const conflicts = st.files.filter((f) => f.conflict)
   const staged = st.files.filter((f) => !f.conflict && !f.untracked && f.x !== ".")
   const unstaged = st.files.filter((f) => !f.conflict && (f.untracked || f.y !== "."))
+  const pulling = gitOp === "pull"
+  const pushing = gitOp === "push"
+  const busy = !!gitBusy
+  const hasBehind = !!st.upstream && st.behind > 0
+  const hasAhead = !!st.upstream && st.ahead > 0
 
   return (
     <div className="flex h-full flex-col">
       <PanelHeader title={st.branch ?? "detached"}>
-        {st.upstream && (st.ahead > 0 || st.behind > 0) && (
-          <span className="mr-0.5 flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground" title={st.upstream}>
-            {st.ahead > 0 && (
-              <span className="flex items-center">
-                <ArrowUp className="h-3 w-3" />
-                {st.ahead}
-              </span>
-            )}
-            {st.behind > 0 && (
-              <span className="flex items-center">
-                <ArrowDown className="h-3 w-3" />
-                {st.behind}
-              </span>
-            )}
-          </span>
-        )}
-        <Button size="icon-sm" title="Pull" onClick={() => void gitAction("pulling", () => api.pull(root, wt), { undoable: true })}>
-          <ArrowDown className="!size-3.5" />
+        <Button
+          size={hasBehind ? "sm" : "icon-sm"}
+          disabled={busy}
+          title={hasBehind ? `Pull ${plural(st.behind, "commit")} from ${st.upstream}` : "Pull"}
+          className={cn(hasBehind && "h-6 gap-0.5 bg-accent/70 px-1.5 text-[11px] text-foreground hover:bg-accent")}
+          onClick={() => void pullGit(wt)}
+        >
+          {pulling ? <Loader2 className="!size-3 animate-spin" /> : <ArrowDown className="!size-3.5" />}
+          {hasBehind && !pulling && <span className="font-mono text-[10.5px] tabular-nums">{st.behind}</span>}
         </Button>
-        <Button size="icon-sm" title="Push" onClick={() => void gitAction("pushing", () => api.push(wt))}>
-          <ArrowUp className="!size-3.5" />
+        <Button
+          size={hasAhead ? "sm" : "icon-sm"}
+          disabled={busy}
+          title={
+            !st.upstream && st.branch
+              ? `Publish "${st.branch}" to origin`
+              : hasAhead
+                ? `Push ${plural(st.ahead, "commit")} to ${st.upstream}`
+                : "Push"
+          }
+          className={cn(hasAhead && "h-6 gap-0.5 bg-accent/70 px-1.5 text-[11px] text-foreground hover:bg-accent")}
+          onClick={() => void pushGit(wt)}
+        >
+          {pushing ? <Loader2 className="!size-3 animate-spin" /> : <ArrowUp className="!size-3.5" />}
+          {hasAhead && !pushing && <span className="font-mono text-[10.5px] tabular-nums">{st.ahead}</span>}
         </Button>
-        <Button size="icon-sm" title="Refresh git status" onClick={() => void refreshGit()}>
-          <RefreshCw className="!size-3" />
+        <Button
+          size="icon-sm"
+          disabled={gitFetching || busy}
+          title={
+            gitFetching
+              ? "Fetching from remote…"
+              : lastFetchedAt
+                ? `Fetch & refresh (fetched ${timeAgo(lastFetchedAt)})`
+                : "Fetch & refresh"
+          }
+          onClick={() => void fetchGit()}
+        >
+          <RefreshCw className={cn("!size-3", gitFetching && "animate-spin text-foreground")} />
         </Button>
         <Button
           size="icon-sm"
@@ -743,7 +788,7 @@ export function ChangesPanel() {
               { label: "New Branch…", action: () => set({ dialog: { kind: "newBranch" } }) },
               Boolean(st.branch) && { label: `Rename ${st.branch}…`, action: () => set({ dialog: { kind: "renameBranch", from: st.branch! } }) },
               "-",
-              { label: "Fetch", action: () => void gitAction("fetching", () => api.fetch(wt)) },
+              { label: "Fetch from Remote", action: () => void fetchGit() },
               "-",
               { label: "Apply / Refresh .gitignore", action: () => void applyGitignore(wt) },
               {
@@ -763,10 +808,36 @@ export function ChangesPanel() {
           <MoreHorizontal className="!size-3.5" />
         </Button>
       </PanelHeader>
+      {(gitBusy || gitFetching) && (
+        <div className="mx-2 mb-1.5 flex items-center gap-1.5 rounded-md border bg-muted/25 px-2.5 py-1 text-[11px] text-muted-foreground">
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-foreground/75" />
+          <span className="truncate">{gitBusy ? `${gitBusy}…` : "fetching from remote…"}</span>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-6">
         <OperationBanner wt={wt} />
         <CommitBox wt={wt} staged={staged.length} total={st.files.length} />
-        {st.files.length === 0 && !st.operation && <p className="px-3 py-2 text-xs text-muted-foreground">Working tree clean.</p>}
+        {st.files.length === 0 && !st.operation && (
+          <div className="px-3 py-2">
+            <p className="text-xs text-muted-foreground">Working tree clean.</p>
+            {(hasBehind || hasAhead) && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {hasBehind && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void pullGit(wt)}>
+                    {pulling ? <Loader2 className="!size-3 animate-spin" /> : <ArrowDown className="!size-3" />}
+                    Pull {st.behind}
+                  </Button>
+                )}
+                {hasAhead && (
+                  <Button size="sm" variant="default" disabled={busy} onClick={() => void pushGit(wt)}>
+                    {pushing ? <Loader2 className="!size-3 animate-spin" /> : <ArrowUp className="!size-3" />}
+                    Push {st.ahead}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {conflicts.length > 0 && (
           <Section title="conflicts" count={conflicts.length}>
             {conflicts.map((f) => (

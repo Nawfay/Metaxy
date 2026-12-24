@@ -637,7 +637,15 @@ pub async fn git_skip(root: String, path: String) -> Result<OpResult, String> {
 
 #[tauri::command]
 pub async fn git_fetch(path: String) -> Result<String, String> {
-    locked(move || git(Path::new(&path), &["fetch", "--all", "--prune", "--quiet"]).map(|_| "fetched".into())).await
+    blocking(move || {
+        let cwd = Path::new(&path);
+        let remotes = run(cwd, &["remote"])?;
+        if remotes.stdout.trim().is_empty() {
+            return Ok("no remote".into());
+        }
+        git(cwd, &["fetch", "--all", "--prune", "--quiet"]).map(|_| "fetched".into())
+    })
+    .await
 }
 
 #[tauri::command]

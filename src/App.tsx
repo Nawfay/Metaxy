@@ -21,7 +21,7 @@ import { installMenu } from "@/menu"
 import { get, set, toast, useStore, type OsDropTarget } from "@/store"
 import { applyTerminalPrefs, killAll, onOpenFile, pasteInto, setTerminalTheme } from "@/terminal/sessions"
 import { checkForUpdates } from "@/updater"
-import { onFsChanged, openFile, openRepo, refreshGit, refreshGitSoon, setActive } from "@/workspace"
+import { fetchGit, onFsChanged, openFile, openRepo, refreshGit, refreshGitSoon, setActive } from "@/workspace"
 
 function hitTestDropTarget(pos: { x: number; y: number }): OsDropTarget {
   if (!get().repo) return { kind: "home" }
@@ -255,7 +255,9 @@ function Workspace() {
 }
 
 export default function App() {
-  const hasRepo = useStore((s) => !!s.repo)
+  const repoRoot = useStore((s) => s.repo?.root)
+  const isGit = useStore((s) => !!s.repo?.isGit)
+  const hasRepo = !!repoRoot
   const settingsOpen = useStore((s) => s.settingsOpen)
   const dark = useStore((s) => s.dark)
   const prefs = useStore((s) => s.prefs)
@@ -263,6 +265,21 @@ export default function App() {
   useEffect(() => {
     void start()
   }, [])
+
+  // Periodic background `git fetch` when enabled in Settings.
+  useEffect(() => {
+    if (!repoRoot || !isGit || prefs.gitAutoFetchSec <= 0) return
+    const run = () => {
+      if (document.hidden || get().gitBusy) return
+      void fetchGit({ silent: true })
+    }
+    const initial = setTimeout(run, 2000)
+    const interval = setInterval(run, prefs.gitAutoFetchSec * 1000)
+    return () => {
+      clearTimeout(initial)
+      clearInterval(interval)
+    }
+  }, [repoRoot, isGit, prefs.gitAutoFetchSec])
 
   // Suppress WebKit's default context menu ("Reload") everywhere except editable inputs or selected text.
   useEffect(() => {

@@ -27,6 +27,8 @@ export type Prefs = {
   confirmTrash: boolean
   /** Minutes to keep another project's terminals alive after switching repos. -1 = forever, 0 = kill immediately. Always infinite while on Home. */
   bgTerminalTimeoutMin: number
+  /** Seconds between automatic background `git fetch` checks (0 = off). */
+  gitAutoFetchSec: 0 | 60 | 180 | 300 | 600
   /** Folder/file names or glob patterns (e.g. "__pycache__", "*.pyc") never shown in the file tree or quick open. */
   hiddenPatterns: string[]
 }
@@ -58,6 +60,7 @@ export const DEFAULT_PREFS: Prefs = {
   confirmCloseRunning: true,
   confirmTrash: true,
   bgTerminalTimeoutMin: 30,
+  gitAutoFetchSec: 180,
   hiddenPatterns: DEFAULT_HIDDEN_PATTERNS,
 }
 

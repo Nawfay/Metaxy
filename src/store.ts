@@ -5,6 +5,7 @@ import { storage } from "@/lib/utils"
 
 export type SidebarTab = "files" | "work" | "changes" | "search" | "notes"
 export type TerminalDock = "right" | "bottom"
+export type GitOp = "fetch" | "pull" | "push" | "commit" | "other"
 
 /** A terminal tab. Remembered per repo; reopening reruns `command` (or resumes `sessionId`) in `cwd`. */
 export type Session = {
@@ -116,6 +117,10 @@ export type State = {
   target: string | null
   checks: Record<string, Check>
   gitBusy: string | null
+  gitOp: GitOp | null
+  /** True while either a manual or background `git fetch` is running. */
+  gitFetching: boolean
+  lastFetchedAt: number | null
 
   sidebarOpen: boolean
   sidebarTab: SidebarTab
@@ -165,6 +170,9 @@ export const useStore = create<State>(() => ({
   target: null,
   checks: {},
   gitBusy: null,
+  gitOp: null,
+  gitFetching: false,
+  lastFetchedAt: null,
 
   sidebarOpen: storage.get("metaxy:sidebarOpen", true),
   sidebarTab: storage.get<SidebarTab>("metaxy:sidebarTab:v2", "files"),

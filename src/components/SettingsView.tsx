@@ -372,6 +372,24 @@ export function SettingsView() {
                       <option value={0}>Close immediately</option>
                     </select>
                   </ControlRow>
+                  <ControlRow
+                    label="Auto-fetch from remote"
+                    description="Periodically run git fetch in the background so incoming commits show up automatically."
+                  >
+                    <select
+                      value={prefs.gitAutoFetchSec}
+                      onChange={(e) =>
+                        updatePrefs({ gitAutoFetchSec: Number(e.target.value) as 0 | 60 | 180 | 300 | 600 })
+                      }
+                      className="h-8 rounded-md border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    >
+                      <option value={0}>Off</option>
+                      <option value={60}>Every 1 minute</option>
+                      <option value={180}>Every 3 minutes</option>
+                      <option value={300}>Every 5 minutes</option>
+                      <option value={600}>Every 10 minutes</option>
+                    </select>
+                  </ControlRow>
                   <ToggleRow
                     label="Confirm before closing busy tabs"
                     description="Prompt before closing a terminal tab while a foreground process (like Claude or Codex) is running."
