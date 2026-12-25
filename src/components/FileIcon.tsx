@@ -791,7 +791,7 @@ export function isSvgFile(path: string): boolean {
   return path.toLowerCase().endsWith(".svg")
 }
 
-export type MediaKind = "image" | "video" | "audio" | null
+type MediaKind = "image" | "video" | "audio" | null
 
 export function mediaKind(path: string): MediaKind {
   const name = basename(path).toLowerCase()

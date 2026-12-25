@@ -188,7 +188,7 @@ export function buildForkCommand(cli: Cli, sessionId?: string): string | null {
 }
 
 /** Per-repo settings that shape new worktrees. */
-export type RepoSettings = {
+type RepoSettings = {
   /** Gitignored files to copy into new worktrees (matched by file name). */
   copy: string[]
   /** Command to run in a new tab right after a worktree is created. */

@@ -5,6 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links"
 import { WebglAddon } from "@xterm/addon-webgl"
 import { Terminal, type ILink } from "@xterm/xterm"
 import { api } from "@/lib/api"
+import { pasteClipboardIntoTerminal } from "@/lib/clipboard"
 import { buildCliCommand, buildForkCommand, getCli, inferCli, shellQuote } from "@/lib/clis"
 import type { Prefs } from "@/lib/settings"
 import { basename, storage, uid } from "@/lib/utils"
@@ -296,7 +297,7 @@ function wire() {
     if (text) {
       pasteInto(s.activeSession, text)
     } else {
-      void import("@/lib/clipboard").then(({ pasteClipboardIntoTerminal }) => pasteClipboardIntoTerminal(s.activeSession!))
+      void pasteClipboardIntoTerminal(s.activeSession)
     }
   })
   setInterval(async () => {
@@ -421,7 +422,7 @@ async function attach(session: Session, command: string | null) {
   }
   const initCols = lastKnownDims.cols
   const initRows = lastKnownDims.rows
-  const ptyId = await api.termSpawn(session.cwd, command, initCols, initRows, channel)
+  const ptyId = await api.termSpawn(session.cwd, command, session.title, initCols, initRows, channel)
   const el = document.createElement("div")
   el.className = "h-full w-full overflow-hidden"
   const term = new Terminal({
@@ -465,7 +466,7 @@ async function attach(session: Session, command: string | null) {
     if (text) {
       term.paste(text)
     } else {
-      void import("@/lib/clipboard").then(({ pasteClipboardIntoTerminal }) => pasteClipboardIntoTerminal(session.id))
+      void pasteClipboardIntoTerminal(session.id)
     }
     if (term.textarea) term.textarea.value = ""
   }
@@ -479,7 +480,7 @@ async function attach(session: Session, command: string | null) {
   el.addEventListener("paste", onPaste, true)
   el.addEventListener("mousedown", onMouseDown)
 
-  live.set(session.id, {
+  const entry: Live = {
     ptyId,
     term,
     fit,
@@ -497,18 +498,17 @@ async function attach(session: Session, command: string | null) {
       links.dispose()
       onData.dispose()
       onSel.dispose()
-      const entry = live.get(session.id)
-      if (entry) {
-        clearTimeout(entry.revealTimer)
-        clearTimeout(entry.safetyTimer)
-      }
+      clearTimeout(entry.revealTimer)
+      clearTimeout(entry.safetyTimer)
       try {
-        entry?.gl?.dispose()
+        entry.gl?.dispose()
       } catch {}
+      entry.gl = undefined
       term.dispose()
       el.remove()
     },
-  })
+  }
+  live.set(session.id, entry)
   spawnedAt.set(session.id, Date.now())
   setRuntime(session.id, { live: true, busy: false, unseen: false })
   sink = term
@@ -540,20 +540,19 @@ export function openLauncherTab(cwd?: string) {
   return session.id
 }
 
-/** Converts an existing draft launcher tab into a live running PTY session. */
-export async function launchInTab(
-  tabId: string,
-  opts: {
-    cwd: string
-    command?: string
-    title?: string
-    agentId?: string
-    sessionId?: string
-    isResume?: boolean
-  },
-) {
+type LaunchSessionOpts = {
+  cwd: string
+  command?: string
+  title?: string
+  agentId?: string
+  sessionId?: string
+  isResume?: boolean
+}
+
+function prepareSession(id: string, opts: LaunchSessionOpts): { session: Session; command: string } {
   const cli = getCli(opts.agentId)
   let sessionId = opts.sessionId?.trim() || undefined
+  // Pre-generate a UUID for fresh sessions on CLIs that accept one (e.g. Claude `--session-id`) so they can always be resumed.
   if (!opts.isResume && !sessionId && cli?.newWithIdCommand) {
     sessionId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : undefined
   }
@@ -564,15 +563,23 @@ export async function launchInTab(
         ? buildCliCommand(cli, { sessionId, isResume: opts.isResume })
         : ""
   const title = opts.title?.trim() || (cli ? cli.name.replace(" Code", "") : titleFor(command))
-  const updated: Session = {
-    id: tabId,
-    title,
+  return {
     command,
-    cwd: opts.cwd,
-    agentId: cli?.id ?? opts.agentId,
-    sessionId,
-    draft: false,
+    session: {
+      id,
+      title,
+      command,
+      cwd: opts.cwd,
+      agentId: cli?.id ?? opts.agentId,
+      sessionId,
+      draft: false,
+    },
   }
+}
+
+/** Converts an existing draft launcher tab into a live running PTY session. */
+export async function launchInTab(tabId: string, opts: LaunchSessionOpts) {
+  const { session: updated, command } = prepareSession(tabId, opts)
   set((s) => ({
     sessions: s.sessions.map((x) => (x.id === tabId ? updated : x)),
     activeSession: tabId,
@@ -589,35 +596,8 @@ export async function launchInTab(
 }
 
 /** Opens a new tab in `cwd`, running `command` or launching/resuming an agent session. */
-export async function newSession(opts: {
-  cwd: string
-  command?: string
-  title?: string
-  agentId?: string
-  sessionId?: string
-  isResume?: boolean
-}) {
-  const cli = getCli(opts.agentId)
-  let sessionId = opts.sessionId?.trim() || undefined
-  // If starting a fresh CLI session that supports pre-generating a UUID (e.g. Claude `--session-id`), generate one so it can always be resumed!
-  if (!opts.isResume && !sessionId && cli?.newWithIdCommand) {
-    sessionId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : undefined
-  }
-  const command =
-    opts.command !== undefined
-      ? opts.command.trim()
-      : cli
-        ? buildCliCommand(cli, { sessionId, isResume: opts.isResume })
-        : ""
-  const title = opts.title?.trim() || (cli ? cli.name.replace(" Code", "") : titleFor(command))
-  const session: Session = {
-    id: uid(),
-    title,
-    command,
-    cwd: opts.cwd,
-    agentId: cli?.id ?? opts.agentId,
-    sessionId,
-  }
+export async function newSession(opts: LaunchSessionOpts) {
+  const { session, command } = prepareSession(uid(), opts)
   set((s) => ({ sessions: [...s.sessions, session], activeSession: session.id, terminalOpen: true }))
   persist()
   try {
@@ -760,23 +740,59 @@ export function renameSession(id: string, title: string) {
   const clean = title.trim()
   if (!clean) return
   const l = live.get(id)
-  if (l) l.session = { ...l.session, title: clean }
+  if (l) {
+    l.session = { ...l.session, title: clean }
+    void api.termSetTitle(l.ptyId, clean)
+  }
   set((s) => ({ sessions: s.sessions.map((x) => (x.id === id ? { ...x, title: clean } : x)) }))
   persist()
   syncLiveList()
 }
 
-function removeSession(id: string) {
+/** Reads the last `maxLines` cleanly rendered lines from a live tab's xterm.js buffer (for `mxy read`). */
+export function readSessionScreen(ptyId: string, maxLines: number): string | null {
+  for (const l of live.values()) {
+    if (l.ptyId !== ptyId) continue
+    const buf = l.term.buffer.active
+    const want = Math.max(1, maxLines)
+    // Scan only the tail window of the buffer (stepping back to an unwrapped boundary) so 25k-line scrollbacks read in O(maxLines).
+    let startY = Math.max(0, buf.length - l.term.rows - want * 6)
+    while (startY > 0 && buf.getLine(startY)?.isWrapped) startY--
+
+    const joined: string[] = []
+    for (let y = startY; y < buf.length; y++) {
+      const line = buf.getLine(y)
+      if (!line) continue
+      const text = line.translateToString(true)
+      if (line.isWrapped && joined.length > 0) {
+        joined[joined.length - 1] += text
+      } else {
+        joined.push(text)
+      }
+    }
+    let end = joined.length
+    while (end > 0 && joined[end - 1].trim() === "") end--
+    const start = Math.max(0, end - want)
+    return joined.slice(start, end).join("\n")
+  }
+  return null
+}
+
+function teardownLive(id: string) {
   const l = live.get(id)
-  const repoRoot = l?.repoRoot ?? get().repo?.root
   if (l) {
+    live.delete(id)
     void api.termKill(l.ptyId)
     l.dispose()
-    live.delete(id)
   }
   clearTimeout(quietTimers.get(id))
   quietTimers.delete(id)
   spawnedAt.delete(id)
+}
+
+function removeSession(id: string) {
+  const repoRoot = live.get(id)?.repoRoot ?? get().repo?.root
+  teardownLive(id)
 
   if (repoRoot && repoRoot === get().repo?.root) {
     set((s) => {
@@ -831,26 +847,11 @@ export async function confirmCloseSession(id: string) {
   closeSession(id)
 }
 
-/** Kills a single live terminal by ID (works from Home or any repo). */
-export function killLiveSession(id: string) {
-  removeSession(id)
-}
-
 /** Kills all live terminals belonging to a specific repo. */
-export function killRepoSessions(repoRoot: string) {
+function killRepoSessions(repoRoot: string) {
   clearRepoTimer(repoRoot)
   const ids = [...live.entries()].filter(([, l]) => l.repoRoot === repoRoot).map(([id]) => id)
-  for (const id of ids) {
-    const l = live.get(id)
-    if (l) {
-      void api.termKill(l.ptyId)
-      l.dispose()
-      live.delete(id)
-    }
-    clearTimeout(quietTimers.get(id))
-    quietTimers.delete(id)
-    spawnedAt.delete(id)
-  }
+  for (const id of ids) teardownLive(id)
   if (get().repo?.root === repoRoot) {
     set((s) => {
       const runtime = { ...s.runtime }
@@ -876,11 +877,7 @@ export function moveSession(id: string, toIndex: number) {
 /** Ends every running process across the entire app (on app exit or explicit Kill All). */
 export function killAll() {
   clearAllRepoTimers()
-  for (const [id, l] of live) {
-    void api.termKill(l.ptyId)
-    l.dispose()
-    live.delete(id)
-  }
+  for (const id of [...live.keys()]) teardownLive(id)
   for (const t of quietTimers.values()) clearTimeout(t)
   quietTimers.clear()
   spawnedAt.clear()
@@ -895,24 +892,10 @@ export function killAllSessions() {
     return
   }
   const ids = [...live.entries()].filter(([, l]) => l.repoRoot === root).map(([id]) => id)
-  for (const id of ids) {
-    const l = live.get(id)
-    if (l) {
-      void api.termKill(l.ptyId)
-      l.dispose()
-      live.delete(id)
-    }
-    clearTimeout(quietTimers.get(id))
-    quietTimers.delete(id)
-    spawnedAt.delete(id)
-  }
+  for (const id of ids) teardownLive(id)
   set({ sessions: [], activeSession: null, runtime: {} })
   persist()
   syncLiveList()
-}
-
-export function isLive(id: string) {
-  return live.has(id)
 }
 
 export function liveTerminal(id: string | null) {

@@ -19,7 +19,7 @@ import { isInternalNativeDrag } from "@/lib/nativeDrag"
 import { basename, dirname, plural } from "@/lib/utils"
 import { installMenu } from "@/menu"
 import { get, set, toast, useStore, type OsDropTarget } from "@/store"
-import { applyTerminalPrefs, killAll, onOpenFile, pasteInto, setTerminalTheme } from "@/terminal/sessions"
+import { applyTerminalPrefs, killAll, onOpenFile, pasteInto, readSessionScreen, setTerminalTheme } from "@/terminal/sessions"
 import { checkForUpdates } from "@/updater"
 import { fetchGit, onFsChanged, openFile, openRepo, refreshGit, refreshGitSoon, setActive } from "@/workspace"
 
@@ -136,6 +136,9 @@ async function start() {
     if (info && info.root === get().repo?.root) setActive(info.active)
   })
   void api.onOpenFile((req) => void handleOpenFileRequest(req))
+  void api.onIpcReadScreen((req) => {
+    void api.ipcReply(req.requestId, readSessionScreen(req.ptyId, req.lines))
+  })
   void getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload
     if (payload.type === "enter" || payload.type === "over") {
@@ -296,6 +299,10 @@ export default function App() {
   }, [])
 
   useEffect(() => setTerminalTheme(dark), [dark])
+
+  useEffect(() => {
+    void api.setIpcEnabled(prefs.cliSessionControl)
+  }, [prefs.cliSessionControl])
 
   useEffect(() => {
     editor.applyPrefs(prefs)

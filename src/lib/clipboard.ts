@@ -4,7 +4,7 @@ import { shellQuote } from "@/lib/clis"
 import { get } from "@/store"
 import { getTerminalSelection, liveTerminal, pasteInto } from "@/terminal/sessions"
 
-export type FileTreeClipboardHandlers = {
+type FileTreeClipboardHandlers = {
   copy: (cut: boolean) => void
   paste: (forceMove?: boolean) => void
   selectAll: () => void
@@ -12,6 +12,8 @@ export type FileTreeClipboardHandlers = {
 
 let fileTreeHandlers: FileTreeClipboardHandlers | null = null
 let fileTreeActive = false
+let mediaCopyHandler: (() => void) | null = null
+let mediaViewActive = false
 let trackerInstalled = false
 
 const TEXT_INPUT_TYPES = new Set(["", "text", "search", "url", "email", "password", "tel", "number"])
@@ -65,9 +67,11 @@ function ensureTracker() {
     if (!el) return
     if (isTextInput(el) || el.closest(".cm-editor") || el.closest(".xterm")) {
       fileTreeActive = false
+      mediaViewActive = false
       return
     }
     fileTreeActive = Boolean(el.closest("[data-file-tree]"))
+    mediaViewActive = Boolean(el.closest("[data-media-view]"))
   }
   window.addEventListener("pointerdown", (e) => updateFromTarget(e.target), true)
   window.addEventListener("focusin", (e) => updateFromTarget(e.target), true)
@@ -79,14 +83,81 @@ export function registerFileTreeClipboard(handlers: FileTreeClipboardHandlers | 
   if (!handlers) fileTreeActive = false
 }
 
+export function registerMediaClipboard(copy: (() => void) | null) {
+  ensureTracker()
+  mediaCopyHandler = copy
+  if (!copy) mediaViewActive = false
+}
+
 export function setFileTreeActive(active: boolean) {
   ensureTracker()
   fileTreeActive = active
+  if (active) mediaViewActive = false
 }
 
-export function isFileTreeActive(): boolean {
+function isFileTreeActive(): boolean {
   const s = get()
   return fileTreeActive && !!fileTreeHandlers && s.sidebarOpen && s.sidebarTab === "files" && !s.settingsOpen && !s.dialog
+}
+
+/** Ensures `<svg>` root carries `xmlns` so strict `image/svg+xml` Blob parsing succeeds. */
+function normalizeSvgMarkup(svg: string): string {
+  return svg.replace(/<svg\b([^>]*)>/i, (match, attrs: string) =>
+    /\bxmlns\s*=/i.test(attrs) ? match : `<svg xmlns="http://www.w3.org/2000/svg"${attrs}>`,
+  )
+}
+
+/** Rasterizes SVG markup via a same-origin Blob URL onto a bounded canvas (never taints canvas, frees backing store immediately). */
+async function rasterizeSvgToPngBytes(svgText: string, fallbackW = 512, fallbackH = 512): Promise<Uint8Array | null> {
+  const normalized = normalizeSvgMarkup(svgText)
+  const blobUrl = URL.createObjectURL(new Blob([normalized], { type: "image/svg+xml;charset=utf-8" }))
+  const canvas = document.createElement("canvas")
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = reject
+      el.src = blobUrl
+    })
+    const natW = img.naturalWidth || fallbackW || 512
+    const natH = img.naturalHeight || fallbackH || 512
+    const maxDim = Math.max(natW, natH, 1)
+    // Scale small icons up cleanly to >=512px while capping large SVGs strictly at 2048px.
+    const scale = maxDim > 2048 ? 2048 / maxDim : maxDim < 256 ? Math.min(2048 / maxDim, 512 / maxDim) : Math.min(2, 2048 / maxDim)
+    const w = Math.max(1, Math.round(natW * scale))
+    const h = Math.max(1, Math.round(natH * scale))
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return null
+    ctx.drawImage(img, 0, 0, w, h)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"))
+    if (!blob) return null
+    return new Uint8Array(await blob.arrayBuffer())
+  } finally {
+    canvas.width = 0
+    canvas.height = 0
+    URL.revokeObjectURL(blobUrl)
+  }
+}
+
+/** Copies any image file (including live/unsaved SVG buffers via high-res transparent canvas) to the native OS clipboard. */
+export async function copyImageFile(path: string, dims?: { w: number; h: number } | null): Promise<void> {
+  if (path.toLowerCase().endsWith(".svg")) {
+    const svgText = editor.getText(path) || (await api.readText(path).catch(() => ""))
+    if (svgText) {
+      const pngBytes = await rasterizeSvgToPngBytes(svgText, dims?.w ?? 512, dims?.h ?? 512).catch(() => null)
+      if (pngBytes && pngBytes.length > 0) {
+        try {
+          await api.copyImageBytes(pngBytes)
+          return
+        } catch {
+          // Fall through to native qlmanage path copy if binary IPC failed.
+        }
+      }
+    }
+  }
+  await api.copyImage(path)
 }
 
 /** Pastes clipboard files, plain text, or a clipboard screenshot/image (saved to a temp PNG) into a live terminal tab. */
@@ -112,12 +183,12 @@ export async function pasteClipboardIntoTerminal(sessionId: string): Promise<boo
 
 export async function handleCopy() {
   ensureTracker()
-  if (!document.hasFocus()) {
+  const active = document.activeElement as HTMLElement | null
+  if (!document.hasFocus() || active instanceof HTMLIFrameElement) {
     void api.nativeEditAction("copy")
     return
   }
 
-  const active = document.activeElement as HTMLElement | null
   if (isTextInput(active)) {
     const sel = getInputSelection(active)
     if (sel) await api.copyText(sel).catch(() => {})
@@ -125,12 +196,10 @@ export async function handleCopy() {
   }
 
   const s = get()
-  if (active?.closest(".xterm") || (s.focusArea === "terminal" && !isFileTreeActive() && !editor.hasFocus())) {
+  if (active?.closest(".xterm")) {
     const sel = getTerminalSelection(s.activeSession)
-    if (sel) {
-      await api.copyText(sel).catch(() => {})
-      return
-    }
+    if (sel) await api.copyText(sel).catch(() => {})
+    return
   }
 
   if (editor.hasFocus()) {
@@ -147,22 +216,34 @@ export async function handleCopy() {
 
   if (isFileTreeActive()) {
     fileTreeHandlers!.copy(false)
+    return
+  }
+
+  if (mediaViewActive && mediaCopyHandler && !s.settingsOpen && !s.dialog) {
+    mediaCopyHandler()
+    return
+  }
+
+  if (s.focusArea === "terminal" && !s.settingsOpen && !s.dialog) {
+    const sel = getTerminalSelection(s.activeSession)
+    if (sel) await api.copyText(sel).catch(() => {})
   }
 }
 
 export async function handleCut() {
   ensureTracker()
-  if (!document.hasFocus()) {
+  const active = document.activeElement as HTMLElement | null
+  if (!document.hasFocus() || active instanceof HTMLIFrameElement) {
     void api.nativeEditAction("cut")
     return
   }
 
-  const active = document.activeElement as HTMLElement | null
   if (isTextInput(active)) {
     const sel = getInputSelection(active)
     if (sel && !active.readOnly && !active.disabled) {
-      await api.copyText(sel).catch(() => {})
+      // Delete synchronously before IPC await so fast typing after ⌘X can't shift the selection range.
       deleteInputSelection(active)
+      await api.copyText(sel).catch(() => {})
     }
     return
   }
@@ -180,12 +261,12 @@ export async function handleCut() {
 
 export async function handlePaste() {
   ensureTracker()
-  if (!document.hasFocus()) {
+  const active = document.activeElement as HTMLElement | null
+  if (!document.hasFocus() || active instanceof HTMLIFrameElement) {
     void api.nativeEditAction("paste")
     return
   }
 
-  const active = document.activeElement as HTMLElement | null
   if (isTextInput(active)) {
     const text = await api.readClipboard().catch(() => "")
     if (text) setInputRangeText(active, text)
@@ -200,7 +281,13 @@ export async function handlePaste() {
   const s = get()
   if (
     editor.hasFocus() ||
-    (!active?.closest(".xterm") && s.focusArea === "editor" && s.editorOpen && editor.isVisible() && !s.settingsOpen && !s.dialog)
+    (!active?.closest(".xterm") &&
+      !mediaViewActive &&
+      s.focusArea === "editor" &&
+      s.editorOpen &&
+      editor.isVisible() &&
+      !s.settingsOpen &&
+      !s.dialog)
   ) {
     const text = await api.readClipboard().catch(() => "")
     if (text) editor.pasteText(text)
@@ -217,12 +304,12 @@ export async function handlePaste() {
 
 export function handleSelectAll() {
   ensureTracker()
-  if (!document.hasFocus()) {
+  const active = document.activeElement as HTMLElement | null
+  if (!document.hasFocus() || active instanceof HTMLIFrameElement) {
     void api.nativeEditAction("selectAll")
     return
   }
 
-  const active = document.activeElement as HTMLElement | null
   if (isTextInput(active)) {
     active.select()
     return
@@ -243,6 +330,8 @@ export function handleSelectAll() {
     fileTreeHandlers!.selectAll()
     return
   }
+
+  if (mediaViewActive) return
 
   document.execCommand("selectAll")
 }

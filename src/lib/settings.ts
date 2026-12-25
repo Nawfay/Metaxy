@@ -2,7 +2,6 @@ import { storage } from "./utils"
 
 export type CursorStyle = "block" | "bar" | "underline"
 export type PreviewMode = "preview" | "split" | "raw"
-export type MarkdownMode = PreviewMode
 
 export type Prefs = {
   // Editor
@@ -29,6 +28,8 @@ export type Prefs = {
   bgTerminalTimeoutMin: number
   /** Seconds between automatic background `git fetch` checks (0 = off). */
   gitAutoFetchSec: 0 | 60 | 180 | 300 | 600
+  /** Allow `mxy tabs / read / send / wait` CLI commands to inspect and message live tabs in the same window. */
+  cliSessionControl: boolean
   /** Folder/file names or glob patterns (e.g. "__pycache__", "*.pyc") never shown in the file tree or quick open. */
   hiddenPatterns: string[]
 }
@@ -61,6 +62,7 @@ export const DEFAULT_PREFS: Prefs = {
   confirmTrash: true,
   bgTerminalTimeoutMin: 30,
   gitAutoFetchSec: 180,
+  cliSessionControl: true,
   hiddenPatterns: DEFAULT_HIDDEN_PATTERNS,
 }
 

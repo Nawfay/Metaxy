@@ -29,7 +29,7 @@ import {
   useKeybinds,
   type KeybindId,
 } from "@/lib/keybinds"
-import { DEFAULT_HIDDEN_PATTERNS, DEFAULT_PREFS, type CursorStyle, type MarkdownMode } from "@/lib/settings"
+import { DEFAULT_HIDDEN_PATTERNS, DEFAULT_PREFS, type CursorStyle, type PreviewMode } from "@/lib/settings"
 import { cn, storage } from "@/lib/utils"
 import { setMenuAcceleratorsPaused } from "@/menu"
 import { get, resetPrefs, set, setTheme, toast, updatePrefs, useStore, type TerminalDock } from "@/store"
@@ -402,6 +402,12 @@ export function SettingsView() {
                     checked={prefs.confirmTrash}
                     onChange={(next) => updatePrefs({ confirmTrash: next })}
                   />
+                  <ToggleRow
+                    label="Allow CLI tab control (mxy)"
+                    description="Let terminals and agents (like AGY or Claude Code) list, read, and message other tabs in the same window via `mxy tabs`, `mxy read`, and `mxy send`."
+                    checked={prefs.cliSessionControl}
+                    onChange={(next) => updatePrefs({ cliSessionControl: next })}
+                  />
                   <ControlRow
                     label="Shell command (mxy)"
                     description="Install `mxy` into ~/.local/bin so you can open folders from any terminal with `mxy .`."
@@ -560,7 +566,7 @@ export function SettingsView() {
                     />
                   </ControlRow>
                   <ControlRow label="Default Markdown view" description="How .md files open by default. Switch anytime from the editor header.">
-                    <Segmented<MarkdownMode>
+                    <Segmented<PreviewMode>
                       value={prefs.mdDefaultMode}
                       options={[
                         { value: "preview", label: "Preview" },
@@ -571,7 +577,7 @@ export function SettingsView() {
                     />
                   </ControlRow>
                   <ControlRow label="Default HTML view" description="How .html files open by default. Renders in a live sandboxed preview.">
-                    <Segmented<MarkdownMode>
+                    <Segmented<PreviewMode>
                       value={prefs.htmlDefaultMode}
                       options={[
                         { value: "preview", label: "Preview" },
@@ -803,7 +809,7 @@ export function SettingsView() {
                       }}
                       className="h-8 rounded-md border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                     >
-                      {getClis().map((c) => (
+                      {clis.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>

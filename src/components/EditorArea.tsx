@@ -11,6 +11,8 @@ import { Kbd } from "@/components/ui/modal"
 import { editor, languages } from "@/editor/controller"
 import { editorTheme } from "@/editor/theme"
 import { api } from "@/lib/api"
+import { copyImageFile } from "@/lib/clipboard"
+import { shellQuote } from "@/lib/clis"
 import { popup } from "@/lib/contextMenu"
 import { startNativeFileDrag } from "@/lib/nativeDrag"
 import type { PreviewMode } from "@/lib/settings"
@@ -19,7 +21,7 @@ import { basename, cn, mod, plural, relative } from "@/lib/utils"
 import { branchLabel, get, moveFile, set, toast, useStore, worktreeFor, type CommitPreview } from "@/store"
 import { pasteInto } from "@/terminal/sessions"
 import { addToGitignore, closeDiff, openFile, refreshGit } from "@/workspace"
-import { FileIcon, isBinaryMediaFile, isHtmlFile, isMarkdownFile, isSvgFile } from "./FileIcon"
+import { FileIcon, isBinaryMediaFile, isHtmlFile, isMarkdownFile, isSvgFile, mediaKind } from "./FileIcon"
 import { HtmlView } from "./HtmlView"
 import { MarkdownView } from "./MarkdownView"
 import { MediaView } from "./MediaView"
@@ -95,8 +97,24 @@ function Tabs({
                   canPaste && {
                     label: "Paste Path into Terminal",
                     action: () => {
-                      if (activeTab && pasteInto(activeTab, relPath)) toast("pasted path into terminal")
+                      if (activeTab && pasteInto(activeTab, shellQuote(relPath))) toast("pasted path into terminal")
                     },
+                  },
+                  "-",
+                  mediaKind(f) === "image" && {
+                    label: "Copy Image",
+                    action: () =>
+                      void copyImageFile(f)
+                        .then(() => toast("copied image"))
+                        .catch((err) => toast(String(err), { error: true })),
+                  },
+                  {
+                    label: "Copy File",
+                    action: () =>
+                      void api
+                        .copyFiles([f])
+                        .then(() => toast(`copied ${basename(f)}`))
+                        .catch((err) => toast(String(err), { error: true })),
                   },
                   "-",
                   { label: "Copy Path", action: () => void api.copyText(f).then(() => toast("copied path")) },
@@ -251,7 +269,7 @@ function CommitDiffView({ preview }: { preview: CommitPreview }) {
   }, [preview.hash, preview.file, preview.before, preview.after, prefs.editorFontSize, prefs.editorLineHeight, prefs.editorWordWrap])
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div onPointerDown={() => set({ focusArea: "editor" })} className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/20 px-3 text-xs">
         <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 font-mono text-[11px] text-foreground">{preview.short}</span>

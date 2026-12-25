@@ -17,7 +17,7 @@ const sizes: Record<Size, string> = {
   "icon-sm": "h-6 w-6",
 }
 
-export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant
   size?: Size
   active?: boolean

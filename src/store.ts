@@ -66,7 +66,7 @@ export type LiveSessionInfo = {
   expiresAt: number | null
 }
 
-export type Dialog =
+type Dialog =
   | { kind: "session"; cwd?: string }
   | { kind: "newBranch" }
   | { kind: "renameBranch"; from: string }
@@ -105,7 +105,7 @@ export type OsDropTarget =
   | { kind: "home" }
   | null
 
-export type State = {
+type State = {
   dark: boolean
   repo: RepoInfo | null
   /** The worktree the file tree, changes and new tabs default to. */

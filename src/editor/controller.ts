@@ -1,6 +1,7 @@
 import { indentWithTab, selectAll as selectAllCmd } from "@codemirror/commands"
 import { LanguageDescription, indentUnit } from "@codemirror/language"
 import { languages as builtinLanguages } from "@codemirror/language-data"
+import { openSearchPanel } from "@codemirror/search"
 
 const extraLanguages: LanguageDescription[] = [
   LanguageDescription.of({
@@ -40,18 +41,13 @@ import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@
 import { Annotation, Compartment, EditorSelection, EditorState, type Extension, type TransactionSpec } from "@codemirror/state"
 import { EditorView, keymap, type ViewUpdate } from "@codemirror/view"
 import { basicSetup } from "codemirror"
-import { isBinaryMediaFile } from "@/components/FileIcon"
+import { isBinaryMediaFile, isHtmlFile, isMarkdownFile } from "@/components/FileIcon"
 import { api } from "@/lib/api"
 import type { Prefs } from "@/lib/settings"
 import { basename } from "@/lib/utils"
 import { get, set, toast, worktreeFor, type DiffView } from "@/store"
 import { conflictCount, conflictField } from "./conflicts"
 import { editorTheme } from "./theme"
-
-function isPreviewableDoc(path: string): boolean {
-  const lower = path.toLowerCase()
-  return lower.endsWith(".md") || lower.endsWith(".mdx") || lower.endsWith(".markdown") || lower.endsWith(".html") || lower.endsWith(".htm")
-}
 
 /** Marks edits that came from disk so they don't trigger a save back. */
 const fromDisk = Annotation.define<boolean>()
@@ -173,7 +169,7 @@ class Controller {
     const st = get()
     const w = worktreeFor(path, st.worktrees)
     const isConflicted = !!w && !!st.statuses[w.path]?.files.some((f) => f.conflict && `${w.path}/${f.path}` === path)
-    if (st.diffs[path] || isPreviewableDoc(path) || isConflicted) {
+    if (st.diffs[path] || isMarkdownFile(path) || isHtmlFile(path) || isConflicted) {
       set((s) => ({ editTick: s.editTick + 1 }))
     }
     if (u.transactions.every((t) => t.annotation(fromDisk))) return
@@ -198,7 +194,7 @@ class Controller {
           fileErrors,
         }
       })
-      this.current = path
+      this.show(path)
       return
     }
     if (!this.states.has(path) && path !== this.current) {
@@ -279,7 +275,9 @@ class Controller {
     }
     const known = this.disk.get(path)
     if (text === known) return
-    const buffer = this.stateOf(path)!.doc.toString()
+    const cur = this.stateOf(path)
+    if (!cur) return
+    const buffer = cur.doc.toString()
     if (buffer === text) {
       this.disk.set(path, text)
       return
@@ -301,6 +299,7 @@ class Controller {
     const st = this.stateOf(path)
     if (st) this.apply(path, { changes: minimalChange(st.doc.toString(), text), annotations: [fromDisk.of(true)] })
     clearTimeout(this.timers.get(path))
+    this.timers.delete(path)
     set((s) => ({ dirty: patch(s.dirty, path, false), diskChanged: patch(s.diskChanged, path, false) }))
   }
 
@@ -333,6 +332,8 @@ class Controller {
 
   async closeAll() {
     await this.flush()
+    for (const t of this.timers.values()) clearTimeout(t)
+    this.timers.clear()
     this.states.clear()
     this.disk.clear()
     this.scroll.clear()
@@ -341,13 +342,20 @@ class Controller {
     set({ files: [], current: null, dirty: {}, diskChanged: {}, diffs: {}, previewOverrides: {}, fileErrors: {}, commitPreview: null })
   }
 
-  /** Follows a rename or move so open buffers, disk snapshots, scroll, and autosave timers keep working cleanly. */
+  /** Follows a rename or move so open buffers, media tabs, disk snapshots, scroll, and autosave timers keep working cleanly. */
   renamed(from: string, to: string) {
-    for (const path of [...this.states.keys()]) {
-      if (path !== from && !path.startsWith(from + "/")) continue
-      const dest = to + path.slice(from.length)
-      this.states.set(dest, this.states.get(path)!)
-      this.states.delete(path)
+    const remapPath = (p: string) => (p === from || p.startsWith(from + "/") ? to + p.slice(from.length) : null)
+    const allTracked = new Set<string>([...this.states.keys(), ...get().files])
+    const remapped = new Map<string, string>()
+
+    for (const path of allTracked) {
+      const dest = remapPath(path)
+      if (!dest) continue
+      remapped.set(path, dest)
+      if (this.states.has(path)) {
+        this.states.set(dest, this.states.get(path)!)
+        this.states.delete(path)
+      }
       if (this.disk.has(path)) {
         this.disk.set(dest, this.disk.get(path)!)
         this.disk.delete(path)
@@ -364,23 +372,35 @@ class Controller {
         if (delay > 0) this.timers.set(dest, setTimeout(() => void this.save(dest), delay))
       }
       if (this.current === path) this.current = dest
-      set((s) => {
-        const remapBool = (rec: Record<string, boolean>) => {
-          if (!(path in rec)) return rec
-          const next = { ...rec, [dest]: rec[path] }
-          delete next[path]
-          return next
-        }
-        const diffs = path in s.diffs ? (() => { const n = { ...s.diffs, [dest]: s.diffs[path] }; delete n[path]; return n })() : s.diffs
-        return {
-          files: s.files.map((f) => (f === path ? dest : f)),
-          current: s.current === path ? dest : s.current,
-          dirty: remapBool(s.dirty),
-          diskChanged: remapBool(s.diskChanged),
-          diffs,
-        }
-      })
     }
+
+    if (remapped.size === 0) return
+
+    set((s) => {
+      const remapRecord = <V,>(rec: Record<string, V>) => {
+        let changed = false
+        const next: Record<string, V> = {}
+        for (const [k, v] of Object.entries(rec)) {
+          const dest = remapped.get(k)
+          if (dest) {
+            next[dest] = v
+            changed = true
+          } else {
+            next[k] = v
+          }
+        }
+        return changed ? next : rec
+      }
+      return {
+        files: s.files.map((f) => remapped.get(f) ?? f),
+        current: s.current ? (remapped.get(s.current) ?? s.current) : null,
+        dirty: remapRecord(s.dirty),
+        diskChanged: remapRecord(s.diskChanged),
+        diffs: remapRecord(s.diffs),
+        previewOverrides: remapRecord(s.previewOverrides),
+        fileErrors: remapRecord(s.fileErrors),
+      }
+    })
   }
 
   gotoLine(line: number) {
@@ -392,16 +412,13 @@ class Controller {
     view.focus()
   }
 
-  focus() {
-    this.view?.focus()
-  }
-
   hasFocus(): boolean {
     return !!this.view?.hasFocus
   }
 
   isVisible(): boolean {
-    return !!this.view && this.view.dom.isConnected && this.view.dom.offsetParent !== null
+    if (!this.view || !this.view.dom.isConnected || this.view.dom.offsetParent === null) return false
+    return getComputedStyle(this.view.dom).visibility !== "hidden"
   }
 
   selectedText(): string {
@@ -488,15 +505,11 @@ class Controller {
   find() {
     if (!this.view) return
     this.view.focus()
-    void import("@codemirror/search").then(({ openSearchPanel }) => this.view && openSearchPanel(this.view))
+    openSearchPanel(this.view)
   }
 
   isOpen(path: string) {
     return this.states.has(path) || this.current === path
-  }
-
-  openPaths() {
-    return [...this.states.keys()]
   }
 
   getText(path: string): string {

@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { editor } from "@/editor/controller"
 import { api, type Entry } from "@/lib/api"
 import { registerFileTreeClipboard, setFileTreeActive } from "@/lib/clipboard"
+import { shellQuote } from "@/lib/clis"
 import { popup } from "@/lib/contextMenu"
 import { startNativeFileDrag } from "@/lib/nativeDrag"
 import { matchesHiddenPattern } from "@/lib/settings"
-import { basename, cn, dirname, relative, storage } from "@/lib/utils"
+import { basename, cn, dirname, isMac, relative, storage } from "@/lib/utils"
 import { get, set, toast, updatePrefs, useStore } from "@/store"
 import { openLauncherTab, pasteInto } from "@/terminal/sessions"
 import { addToGitignore, applyGitignore, openFile, refreshGitSoon } from "@/workspace"
@@ -16,8 +17,6 @@ import { PanelHeader } from "./Sidebar"
 type Pending = { kind: "file" | "dir"; dir: string } | { kind: "rename"; path: string } | null
 type DragItem = { path: string; isDir: boolean }
 type ActiveDrag = { items: DragItem[]; initX: number; initY: number }
-
-const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
 
 function entriesEqual(a: Entry[] | undefined, b: Entry[]): boolean {
   if (!a || a.length !== b.length) return false
@@ -60,10 +59,6 @@ function canDropInto(items: DragItem[] | null, destDir: string): boolean {
     if (item.isDir && destDir.startsWith(item.path + "/")) return false
   }
   return items.some((item) => canDropItemInto(item, destDir))
-}
-
-function shellQuote(path: string): string {
-  return /[\s"'\\$`!#&*()[\]{};<>?|]/.test(path) ? `'${path.replace(/'/g, "'\\''")}'` : path
 }
 
 function InlineInput({ initial, depth, onDone }: { initial: string; depth: number; onDone: (value: string | null) => void }) {
@@ -564,7 +559,7 @@ export function FileTree() {
 
   const handleRowClick = (ev: React.MouseEvent, e: Entry) => {
     if (suppressClickRef.current) return
-    const toggleMod = IS_MAC ? ev.metaKey : ev.ctrlKey
+    const toggleMod = isMac ? ev.metaKey : ev.ctrlKey
 
     if (ev.shiftKey) {
       const anchorPath = anchor ?? (current && entryMap.has(current) ? current : null)
@@ -784,7 +779,7 @@ export function FileTree() {
       canPasteTerminal && {
         label: "Paste Path into Terminal",
         action: () => {
-          if (activeTab && pasteInto(activeTab, rel)) toast("pasted path into terminal")
+          if (activeTab && pasteInto(activeTab, shellQuote(rel))) toast("pasted path into terminal")
         },
       },
       "-",
@@ -823,6 +818,8 @@ export function FileTree() {
             depth={depth}
             onDone={(v) => {
               setPending(null)
+              setFileTreeActive(true)
+              treeRef.current?.focus({ preventScroll: true })
               if (v) void create(creating, dir, v)
             }}
           />
@@ -836,6 +833,8 @@ export function FileTree() {
                 depth={depth}
                 onDone={(v) => {
                   setPending(null)
+                  setFileTreeActive(true)
+                  treeRef.current?.focus({ preventScroll: true })
                   if (v) void rename(e.path, v)
                 }}
               />
@@ -927,7 +926,7 @@ export function FileTree() {
             }
             return
           }
-          const mod = IS_MAC ? e.metaKey : e.ctrlKey
+          const mod = isMac ? e.metaKey : e.ctrlKey
           const lower = e.key.toLowerCase()
           if (mod && !e.altKey && lower === "a") {
             e.preventDefault()
@@ -949,11 +948,11 @@ export function FileTree() {
           if (mod && !e.shiftKey && lower === "v") {
             e.preventDefault()
             e.stopPropagation()
-            clipActionsRef.current.paste(IS_MAC && e.altKey)
+            clipActionsRef.current.paste(isMac && e.altKey)
             return
           }
           if ((e.key === "Backspace" || e.key === "Delete") && selectedEntries.length > 0) {
-            if (!IS_MAC || e.metaKey || e.key === "Delete" || selectedEntries.length > 1) {
+            if (!isMac || e.metaKey || e.key === "Delete" || selectedEntries.length > 1) {
               e.preventDefault()
               void trashMany(selectedEntries)
             }

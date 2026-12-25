@@ -1,6 +1,7 @@
 mod agents;
 mod files;
 mod git;
+mod ipc;
 mod search;
 mod terminal;
 mod tools;
@@ -9,11 +10,14 @@ mod windows;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
+pub use ipc::ctl_main;
+
 #[derive(Default)]
 pub struct AppState {
     pub watchers: watch::Watchers,
     pub terminals: terminal::Terminals,
     pub windows: windows::Windows,
+    pub ipc: ipc::IpcState,
 }
 
 #[tauri::command]
@@ -35,6 +39,11 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .manage(AppState::default())
+        .setup(|app| {
+            ipc::start_server(app.handle().clone());
+            windows::refresh_installed_cli();
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 windows::closed(window.app_handle(), window.label());
@@ -68,6 +77,8 @@ pub fn run() {
             files::copy_text,
             files::read_clipboard,
             files::copy_files,
+            files::copy_image,
+            files::copy_image_bytes,
             files::read_clipboard_files,
             files::paste_clipboard_image,
             files::notes_load,
@@ -78,6 +89,9 @@ pub fn run() {
             terminal::term_resize,
             terminal::term_kill,
             terminal::term_foreground,
+            terminal::term_set_title,
+            ipc::set_ipc_enabled,
+            ipc::ipc_reply,
             agents::discover_agent_sessions,
             agents::delete_agent_session,
             watch::watch,
@@ -98,7 +112,6 @@ pub fn run() {
             git::ops::git_commit,
             git::ops::git_discard,
             git::ops::git_discard_all,
-            git::ops::git_branch_create,
             git::ops::git_branch_delete,
             git::ops::git_branch_rename,
             git::ops::git_switch,
@@ -129,8 +142,12 @@ pub fn run() {
         RunEvent::Reopen { has_visible_windows: false, .. } => {
             let _ = windows::create(handle, None);
         }
-        // Terminals end with the app; nothing keeps running after quit.
-        RunEvent::Exit => handle.state::<AppState>().terminals.kill_all(),
+        // Terminals end with the app; clean up IPC socket and nothing keeps running after quit.
+        RunEvent::Exit => {
+            let state = handle.state::<AppState>();
+            state.ipc.cleanup();
+            state.terminals.kill_all();
+        }
         _ => {}
     });
 }

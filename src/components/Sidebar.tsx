@@ -158,10 +158,12 @@ export function SidebarColumn() {
       storage.set("metaxy:sidebarWidth", latest)
       el.removeEventListener("pointermove", move)
       el.removeEventListener("pointerup", up)
+      el.removeEventListener("pointercancel", up)
       window.dispatchEvent(new Event("metaxy:layout-settled"))
     }
     el.addEventListener("pointermove", move)
     el.addEventListener("pointerup", up)
+    el.addEventListener("pointercancel", up)
   }
 
   return (

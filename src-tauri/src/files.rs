@@ -175,6 +175,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let ft = entry.file_type().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if ft.is_symlink() {
+            let link_target = fs::read_link(&from).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(link_target, &to).map_err(|e| e.to_string())?;
+            continue;
+        }
         if ft.is_dir() {
             copy_dir_recursive(&from, &to)?;
         } else {
@@ -182,6 +188,24 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn unique_copy_dest(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    let (stem, ext) = if !is_dir {
+        match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name, ""),
+        }
+    } else {
+        (name, "")
+    };
+    let mut dest = dir.join(format!("{stem} copy{ext}"));
+    let mut n = 2u32;
+    while dest.exists() {
+        dest = dir.join(format!("{stem} copy {n}{ext}"));
+        n += 1;
+    }
+    dest
 }
 
 /// Duplicates a file or folder right beside it (`foo copy.ext`, `foo copy 2.ext`, ...).
@@ -194,22 +218,8 @@ pub async fn duplicate_path(path: String) -> Result<String, String> {
         }
         let parent = src.parent().ok_or("cannot duplicate root")?;
         let is_dir = src.is_dir();
-        let name = src.file_name().ok_or("invalid path")?.to_string_lossy().into_owned();
-        let (stem, ext) = if !is_dir {
-            match name.rfind('.') {
-                Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
-                _ => (name.clone(), String::new()),
-            }
-        } else {
-            (name.clone(), String::new())
-        };
-
-        let mut dest = parent.join(format!("{stem} copy{ext}"));
-        let mut n = 2u32;
-        while dest.exists() {
-            dest = parent.join(format!("{stem} copy {n}{ext}"));
-            n += 1;
-        }
+        let name = src.file_name().ok_or("invalid path")?.to_string_lossy();
+        let dest = unique_copy_dest(parent, &name, is_dir);
         if is_dir {
             copy_dir_recursive(&src, &dest)?;
         } else {
@@ -246,20 +256,7 @@ pub async fn copy_into(sources: Vec<String>, dest_dir: String) -> Result<Vec<Str
             };
             let mut dest = target_dir.join(&name);
             if dest.exists() {
-                let (stem, ext) = if !is_dir {
-                    match name.rfind('.') {
-                        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
-                        _ => (name.clone(), String::new()),
-                    }
-                } else {
-                    (name.clone(), String::new())
-                };
-                let mut n = 2u32;
-                dest = target_dir.join(format!("{stem} copy{ext}"));
-                while dest.exists() {
-                    dest = target_dir.join(format!("{stem} copy {n}{ext}"));
-                    n += 1;
-                }
+                dest = unique_copy_dest(&target_dir, &name, is_dir);
             }
             if is_dir {
                 copy_dir_recursive(&src, &dest)?;
@@ -379,25 +376,70 @@ pub async fn video_thumbnail(path: String) -> Result<Option<String>, String> {
     .await
 }
 
+#[cfg(target_os = "macos")]
+fn next_tmp_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 #[tauri::command]
 pub fn copy_text(text: String) -> Result<(), String> {
-    use std::io::Write;
-    let mut child = Command::new("pbcopy")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    child.stdin.take().ok_or("no stdin")?.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    child.wait().map_err(|e| e.to_string())?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        use objc2_foundation::NSString;
+
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let ns = NSString::from_str(&text);
+            if pb.setString_forType(&ns, unsafe { NSPasteboardTypeString }) {
+                Ok(())
+            } else {
+                Err("failed to write text to clipboard".into())
+            }
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::io::Write;
+        let mut child = Command::new("pbcopy")
+            .env("LANG", "en_US.UTF-8")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child.stdin.take().ok_or("no stdin")?.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        child.wait().map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
 pub fn read_clipboard() -> Result<String, String> {
-    let out = Command::new("pbpaste").output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::autoreleasepool;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+
+        Ok(autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.stringForType(unsafe { NSPasteboardTypeString })
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        }))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let out = Command::new("pbpaste").env("LANG", "en_US.UTF-8").output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
     }
 }
 
@@ -416,7 +458,7 @@ pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
     {
         use objc2_app_kit::NSPasteboard;
         let pb = NSPasteboard::generalPasteboard();
-        return write_files_to_pasteboard(&pb, &paths);
+        write_files_to_pasteboard(&pb, &paths)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -428,64 +470,193 @@ pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn write_files_to_pasteboard(pb: &objc2_app_kit::NSPasteboard, paths: &[String]) -> Result<(), String> {
-    use objc2::rc::Retained;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::ProtocolObject;
     use objc2_app_kit::NSPasteboardWriting;
     use objc2_foundation::{NSArray, NSString, NSURL};
 
-    let objs: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
-        .iter()
-        .filter(|p| Path::new(p).exists())
-        .map(|p| {
-            let ns = NSString::from_str(p);
-            let url = NSURL::fileURLWithPath(&ns);
-            ProtocolObject::from_retained(url)
-        })
-        .collect();
-    if objs.is_empty() {
-        return Err("no existing files to copy".into());
-    }
-    let array = NSArray::from_retained_slice(&objs);
-    pb.clearContents();
-    if !pb.writeObjects(&array) {
-        return Err("failed to write files to clipboard".into());
-    }
-    Ok(())
+    autoreleasepool(|_| {
+        let objs: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
+            .iter()
+            .filter(|p| Path::new(p).exists())
+            .map(|p| {
+                let ns = NSString::from_str(p);
+                let url = NSURL::fileURLWithPath(&ns);
+                ProtocolObject::from_retained(url)
+            })
+            .collect();
+        if objs.is_empty() {
+            return Err("no existing files to copy".into());
+        }
+        let array = NSArray::from_retained_slice(&objs);
+        pb.clearContents();
+        if !pb.writeObjects(&array) {
+            return Err("failed to write files to clipboard".into());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn read_files_from_pasteboard(pb: &objc2_app_kit::NSPasteboard) -> ClipboardFiles {
+    use objc2::rc::autoreleasepool;
     use objc2_app_kit::NSPasteboardTypeFileURL;
     use objc2_foundation::NSURL;
 
-    let mut paths = Vec::new();
-    let mut seen = HashSet::new();
+    autoreleasepool(|_| {
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
 
-    if let Some(items) = pb.pasteboardItems() {
-        for item in items.iter() {
-            if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
-                let resolved = NSURL::URLWithString(&url_str)
-                    .and_then(|u| u.filePathURL().or(Some(u)))
-                    .and_then(|u| u.path())
-                    .map(|p| p.to_string());
-                if let Some(path) = resolved {
-                    if Path::new(&path).exists() && seen.insert(path.clone()) {
-                        paths.push(path);
+        if let Some(items) = pb.pasteboardItems() {
+            for item in items.iter() {
+                if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
+                    let resolved = NSURL::URLWithString(&url_str)
+                        .and_then(|u| u.filePathURL().or(Some(u)))
+                        .and_then(|u| u.path())
+                        .map(|p| p.to_string());
+                    if let Some(path) = resolved {
+                        if Path::new(&path).exists() && seen.insert(path.clone()) {
+                            paths.push(path);
+                        }
                     }
                 }
             }
         }
+
+        let has_image = paths.is_empty()
+            && pb.types().is_some_and(|types| {
+                types.iter().any(|t| {
+                    let s = t.to_string();
+                    matches!(s.as_str(), "public.png" | "public.tiff" | "public.jpeg")
+                })
+            });
+
+        ClipboardFiles { paths, has_image }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn write_png_to_pasteboard(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("image is empty".into());
+    }
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::NSData;
+
+    autoreleasepool(|_| {
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let data = NSData::with_bytes(bytes);
+        if !pb.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG }) {
+            return Err("failed to write image to clipboard".into());
+        }
+        Ok(())
+    })
+}
+
+/// Writes PNG image pixels from a file path to the native OS clipboard so images (PNG, JPG, WebP, GIF, SVG, etc.)
+/// can be pasted directly into Slack, Discord, Messages, Figma, Docs, or Metaxy.
+#[tauri::command]
+pub async fn copy_image(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let bytes = blocking(move || load_as_png_bytes(Path::new(&path))).await?;
+        write_png_to_pasteboard(&bytes)
     }
 
-    let has_image = paths.is_empty()
-        && pb.types().is_some_and(|types| {
-            types.iter().any(|t| {
-                let s = t.to_string();
-                matches!(s.as_str(), "public.png" | "public.tiff" | "public.jpeg")
-            })
-        });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("image clipboard not supported on this platform".into())
+    }
+}
 
-    ClipboardFiles { paths, has_image }
+/// Writes raw PNG bytes sent over binary IPC (with JSON-array fallback for Tauri `postMessage` IPC in dev).
+#[tauri::command]
+pub fn copy_image_bytes(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        match request.body() {
+            tauri::ipc::InvokeBody::Raw(bytes) => write_png_to_pasteboard(bytes),
+            tauri::ipc::InvokeBody::Json(serde_json::Value::Array(arr)) => {
+                let mut bytes = Vec::with_capacity(arr.len());
+                for v in arr {
+                    let Some(n) = v.as_u64().and_then(|n| u8::try_from(n).ok()) else {
+                        return Err("invalid PNG byte array".into());
+                    };
+                    bytes.push(n);
+                }
+                write_png_to_pasteboard(&bytes)
+            }
+            _ => Err("expected raw PNG bytes".into()),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = request;
+        Err("image clipboard not supported on this platform".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn load_as_png_bytes(src: &Path) -> Result<Vec<u8>, String> {
+    const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if !src.is_file() {
+        return Err("image file not found".into());
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "png" {
+        let bytes = fs::read(src).map_err(|e| e.to_string())?;
+        if bytes.starts_with(PNG_MAGIC) {
+            return Ok(bytes);
+        }
+    }
+    let seq = next_tmp_seq();
+    if ext == "svg" {
+        let work_dir = std::env::temp_dir().join(format!("metaxy-svg-{}-{seq}", std::process::id()));
+        let _ = fs::create_dir_all(&work_dir);
+        let res = Command::new("/usr/bin/qlmanage")
+            .args(["-t", "-s", "2048", "-o"])
+            .arg(&work_dir)
+            .arg(src)
+            .output();
+        let mut rendered = None;
+        if let Ok(out) = res {
+            if out.status.success() {
+                if let Ok(entries) = fs::read_dir(&work_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|e| e.to_str()) == Some("png") {
+                            rendered = fs::read(&p).ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&work_dir);
+        return rendered.ok_or_else(|| "couldn't render SVG to PNG".into());
+    }
+
+    let dest = std::env::temp_dir().join(format!("metaxy-copy-img-{}-{seq}.png", std::process::id()));
+    let res = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png"])
+        .arg(src)
+        .arg("--out")
+        .arg(&dest)
+        .output();
+    let bytes = res
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|_| fs::read(&dest).ok());
+    let _ = fs::remove_file(&dest);
+    bytes.ok_or_else(|| "couldn't convert image to PNG".into())
 }
 
 /// Reads file/folder paths (and whether an image is available) from the native OS clipboard.
@@ -495,7 +666,7 @@ pub fn read_clipboard_files() -> Result<ClipboardFiles, String> {
     {
         use objc2_app_kit::NSPasteboard;
         let pb = NSPasteboard::generalPasteboard();
-        return Ok(read_files_from_pasteboard(&pb));
+        Ok(read_files_from_pasteboard(&pb))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -519,24 +690,22 @@ pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<St
             Tiff(Vec<u8>),
         }
 
-        let img = {
+        let img = objc2::rc::autoreleasepool(|_| {
             let pb = NSPasteboard::generalPasteboard();
             let jpeg_type = NSString::from_str("public.jpeg");
             if let Some(d) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
                 Some(ClipImg::Png(d.to_vec()))
             } else if let Some(d) = pb.dataForType(&jpeg_type) {
                 Some(ClipImg::Jpeg(d.to_vec()))
-            } else if let Some(d) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
-                Some(ClipImg::Tiff(d.to_vec()))
             } else {
-                None
+                pb.dataForType(unsafe { NSPasteboardTypeTIFF }).map(|d| ClipImg::Tiff(d.to_vec()))
             }
-        };
+        });
         let Some(img) = img else {
             return Ok(None);
         };
 
-        return blocking(move || {
+        blocking(move || {
             let ext = match &img {
                 ClipImg::Jpeg(_) => "jpg",
                 ClipImg::Png(_) | ClipImg::Tiff(_) => "png",
@@ -554,9 +723,10 @@ pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<St
                 }
                 candidate
             } else {
-                let temp_dir = PathBuf::from("/tmp/metaxy-clipboard");
+                // Per-user private temp dir (0700 on macOS) instead of world-readable /tmp.
+                let temp_dir = std::env::temp_dir().join("metaxy-clipboard");
                 fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
-                // Prune temp clipboard images older than 24h so /tmp never accumulates stale screenshots.
+                // Prune temp clipboard images older than 24h so temp dir never accumulates stale screenshots.
                 if let Ok(entries) = fs::read_dir(&temp_dir) {
                     let cutoff = std::time::SystemTime::now()
                         .checked_sub(std::time::Duration::from_secs(24 * 3600));
@@ -574,7 +744,8 @@ pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<St
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis())
                     .unwrap_or(0);
-                temp_dir.join(format!("image-{ms}.{ext}"))
+                let seq = next_tmp_seq();
+                temp_dir.join(format!("image-{ms}-{seq}.{ext}"))
             };
 
             match img {
@@ -583,21 +754,17 @@ pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<St
                     Ok(Some(dest.to_string_lossy().into_owned()))
                 }
                 ClipImg::Tiff(bytes) => {
-                    let ms = std::time::SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let tmp = std::env::temp_dir().join(format!("metaxy-paste-{}-{ms}.tiff", std::process::id()));
+                    let seq = next_tmp_seq();
+                    let tmp = std::env::temp_dir().join(format!("metaxy-paste-{}-{seq}.tiff", std::process::id()));
                     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-                    let out = Command::new("/usr/bin/sips")
+                    let res = Command::new("/usr/bin/sips")
                         .args(["-s", "format", "png"])
                         .arg(&tmp)
                         .arg("--out")
                         .arg(&dest)
-                        .output()
-                        .map_err(|e| e.to_string())?;
+                        .output();
                     let _ = fs::remove_file(&tmp);
-                    if out.status.success() && dest.is_file() {
+                    if res.map(|o| o.status.success()).unwrap_or(false) && dest.is_file() {
                         Ok(Some(dest.to_string_lossy().into_owned()))
                     } else {
                         Err("couldn't convert clipboard image to PNG".into())
@@ -605,7 +772,7 @@ pub async fn paste_clipboard_image(dest_dir: Option<String>) -> Result<Option<St
                 }
             }
         })
-        .await;
+        .await
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -671,5 +838,14 @@ mod tests {
         let got_img = read_files_from_pasteboard(&pb);
         assert!(got_img.paths.is_empty());
         assert!(got_img.has_image);
+
+        // Verify UTF-8 symbols, emojis, and RTF-like plain text round-trip losslessly via NSPasteboardTypeString.
+        use objc2_app_kit::NSPasteboardTypeString;
+        use objc2_foundation::NSString;
+        let sample = "{\\rtf1 ⌘C · hello… 🚀 مرحبا}";
+        pb.clearContents();
+        assert!(pb.setString_forType(&NSString::from_str(sample), unsafe { NSPasteboardTypeString }));
+        let read_back = pb.stringForType(unsafe { NSPasteboardTypeString }).unwrap().to_string();
+        assert_eq!(read_back, sample);
     }
 }

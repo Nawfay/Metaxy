@@ -26,7 +26,7 @@ export function within(root: string, p: string) {
 }
 
 export function tildify(p: string) {
-  return p.replace(/^\/Users\/[^/]+/, "~")
+  return p.replace(/^\/(?:Users|home)\/[^/]+/, "~")
 }
 
 export function timeAgo(ms: number): string {
@@ -41,14 +41,6 @@ export function timeAgo(ms: number): string {
 
 export function plural(n: number, word: string, many = `${word}s`) {
   return `${n} ${n === 1 ? word : many}`
-}
-
-export function debounce<A extends unknown[]>(fn: (...args: A) => void, ms: number) {
-  let t: ReturnType<typeof setTimeout> | undefined
-  return (...args: A) => {
-    clearTimeout(t)
-    t = setTimeout(() => fn(...args), ms)
-  }
 }
 
 export function uid() {

@@ -4,12 +4,12 @@ import { CliIcon } from "@/components/CliIcon"
 import { Button } from "@/components/ui/button"
 import type { Branch, Worktree } from "@/lib/api"
 import { api } from "@/lib/api"
-import { getClis } from "@/lib/clis"
+import { inferCli, useClis } from "@/lib/clis"
 import { popup } from "@/lib/contextMenu"
 import { basename, cn, plural, timeAgo, within } from "@/lib/utils"
 import { branchLabel, get, set, toast, useStore, type Session } from "@/store"
 import { activateSession, newSession, wakeSession } from "@/terminal/sessions"
-import { gitAction, removeWorktree, setActive, syncWorktree } from "@/workspace"
+import { gitAction, openRepo, removeWorktree, setActive, syncWorktree } from "@/workspace"
 import { PanelHeader } from "./Sidebar"
 
 type Overlap = { branch: string; files: string[] }
@@ -38,10 +38,11 @@ function useOverlaps(): Record<string, Overlap[]> {
 }
 
 function SessionRow({ s }: { s: Session }) {
+  useClis()
   const activeSession = useStore((st) => st.activeSession)
   const rt = useStore((st) => st.runtime[s.id])
   const live = rt?.live
-  const cli = s.agentId ? getClis().find((c) => c.id === s.agentId) : undefined
+  const cli = inferCli({ agentId: s.agentId, command: s.command, fg: rt?.fg })
   const cliIconId = (cli?.discover && cli.discover !== "none" ? cli.discover : cli?.id) ?? s.command.trim().split(/\s+/)[0]
   return (
     <button
@@ -210,18 +211,19 @@ function WorktreeRow({ w, overlaps }: { w: Worktree; overlaps: Overlap[] }) {
 function branchMenu(b: Branch) {
   const { repo, active, target } = get()
   if (!repo) return
+  const shortName = b.remote ? b.name.replace(/^[^/]+\//, "") : b.name
   void popup([
-    { label: "Open in New Worktree", action: () => set({ dialog: { kind: "worktree", branch: b.name } }) },
+    { label: "Open in New Worktree", action: () => set({ dialog: { kind: "worktree", branch: shortName } }) },
     !!active && {
       label: "Switch Current Worktree to It",
-      action: () => void gitAction(`switching to ${b.name}`, () => api.switchBranch(repo.root, active, b.name), { undoable: true }),
+      action: () => void gitAction(`switching to ${shortName}`, () => api.switchBranch(repo.root, active, shortName), { undoable: true }),
     },
-    b.name !== target && { label: `Land on ${target}…`, action: () => set({ dialog: { kind: "land", branch: b.name } }) },
+    !b.remote && b.name !== target && { label: `Land on ${target}…`, action: () => set({ dialog: { kind: "land", branch: b.name } }) },
     !b.remote && { label: "Rename Branch…", action: () => set({ dialog: { kind: "renameBranch", from: b.name } }) },
     "-",
     { label: "Copy Name", action: () => void api.copyText(b.name) },
-    "-",
-    {
+    !b.remote && "-",
+    !b.remote && {
       label: "Delete Branch",
       action: () => void gitAction(`deleting ${b.name}`, () => api.branchDelete(repo.root, b.name), { undoable: true }),
     },
@@ -322,7 +324,6 @@ export function WorktreesPanel() {
               onClick={() =>
                 void gitAction("initializing repository", async () => {
                   await api.init(root)
-                  const { openRepo } = await import("@/workspace")
                   await openRepo(root)
                   return "initialized git repository"
                 })

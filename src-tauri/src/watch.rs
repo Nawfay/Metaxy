@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, State, Window};
 
 const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target", ".next", ".turbo", "__pycache__", ".venv", ".godot"];
-const GIT_NOISE: &[&str] = &["objects", "logs", "metaxy", "lfs", "hooks"];
+const GIT_NOISE: &[&str] = &["objects", "logs", "metaxy", "lfs", "hooks", "FETCH_HEAD"];
 
 #[derive(Clone, Serialize)]
 struct FsChanged {

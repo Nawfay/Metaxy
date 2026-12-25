@@ -2,7 +2,7 @@ import { RangeSetBuilder, StateField, type EditorState, type Text } from "@codem
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view"
 
 /** One `<<<<<<< … >>>>>>>` block. Positions are document offsets. */
-export type Conflict = {
+type Conflict = {
   from: number
   to: number
   ours: [number, number]
@@ -13,7 +13,7 @@ export type Conflict = {
   markerLines: number[]
 }
 
-export function findConflicts(doc: Text): Conflict[] {
+function findConflicts(doc: Text): Conflict[] {
   const out: Conflict[] = []
   let cur: Partial<Conflict> & { markerLines: number[]; oursFrom?: number; baseFrom?: number; theirsFrom?: number } = { markerLines: [] }
   let state: "none" | "ours" | "base" | "theirs" = "none"

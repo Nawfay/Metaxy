@@ -209,6 +209,8 @@ pub struct Startup {
 
 #[tauri::command]
 pub fn startup(app: AppHandle, window: Window, state: State<'_, crate::AppState>) -> Result<Startup, String> {
+    // Reap any terminals owned by this window in case the webview reloaded (e.g. ⌘R in dev).
+    state.terminals.kill_owned_by(window.label());
     let pending_path = state.windows.pending.lock().map_err(|e| e.to_string())?.remove(window.label());
     let pending_file = state.windows.pending_file.lock().map_err(|e| e.to_string())?.remove(window.label());
     if pending_path.is_some() || pending_file.is_some() {
@@ -405,7 +407,7 @@ pub async fn confirm_with_suppress(
             return Err(e.to_string());
         }
 
-        return crate::tools::blocking(move || rx.recv().map_err(|e| e.to_string())).await;
+        crate::tools::blocking(move || rx.recv().map_err(|e| e.to_string())).await
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -459,6 +461,17 @@ pub fn cli_status() -> Result<CliStatus, String> {
     Ok(CliStatus { installed: path.exists(), path: path.to_string_lossy().into_owned() })
 }
 
+/// Silently refreshes `~/.local/bin/mxy` on app launch if the user already installed it,
+/// so updates automatically pick up new CLI commands without manual reinstall.
+pub fn refresh_installed_cli() {
+    let Ok(dest) = mxy_link_path() else { return };
+    if let Ok(existing) = std::fs::read_to_string(&dest) {
+        if existing.contains("# Metaxy CLI launcher") {
+            let _ = install_cli();
+        }
+    }
+}
+
 /// Installs the `mxy` shell launcher at `~/.local/bin/mxy` pointing to this Metaxy binary.
 #[tauri::command]
 pub fn install_cli() -> Result<String, String> {
@@ -471,38 +484,61 @@ pub fn install_cli() -> Result<String, String> {
     let script = format!(
         "#!/bin/sh\n\
          # Metaxy CLI launcher\n\
-         #   mxy [folder]              open or focus a folder\n\
-         #   mxy <file[:line]>         open a file in the current Metaxy window\n\
-         #   mxy -p <file>             open a file directly in rendered preview mode\n\
+         #   mxy [folder]                        open or focus a folder\n\
+         #   mxy <file[:line]>                   open a file in the current Metaxy window\n\
+         #   mxy -p <file>                       open a file directly in rendered preview mode\n\
+         #   mxy tabs [--all] [--json]           list open terminal tabs\n\
+         #   mxy read <tab> [-n 60]              read rendered output from another tab\n\
+         #   mxy send <tab> [--wait] <message>   send a message to another tab\n\
+         #   mxy wait <tab> [--idle 4]           wait for a tab to finish and print its output\n\
          BIN=\"\"\n\
-         for candidate in \\\n\
-           \"/Applications/Metaxy.app/Contents/MacOS/Metaxy\" \\\n\
-           \"$HOME/Applications/Metaxy.app/Contents/MacOS/Metaxy\" \\\n\
-           '{exe_str}'; do\n\
-           if [ -x \"$candidate\" ]; then\n\
-             BIN=\"$candidate\"\n\
-             break\n\
-           fi\n\
-         done\n\
+         if [ -n \"$METAXY_BIN\" ] && [ -x \"$METAXY_BIN\" ]; then\n\
+           BIN=\"$METAXY_BIN\"\n\
+         else\n\
+           for candidate in \\\n\
+             \"/Applications/Metaxy.app/Contents/MacOS/Metaxy\" \\\n\
+             \"$HOME/Applications/Metaxy.app/Contents/MacOS/Metaxy\" \\\n\
+             '{exe_str}'; do\n\
+             if [ -x \"$candidate\" ]; then\n\
+               BIN=\"$candidate\"\n\
+               break\n\
+             fi\n\
+           done\n\
+         fi\n\
          if [ -z \"$BIN\" ]; then\n\
            echo \"mxy: Metaxy binary not found\" >&2\n\
            exit 1\n\
          fi\n\
+         case \"$1\" in\n\
+           tabs|ls|sessions|read|peek|send|wait|help)\n\
+             exec \"$BIN\" --ctl \"$@\"\n\
+             ;;\n\
+         esac\n\
          PREVIEW=\"\"\n\
          WIN=\"\"\n\
          TARGET=\"\"\n\
          while [ \"$#\" -gt 0 ]; do\n\
            case \"$1\" in\n\
-             -h|--help)\n\
+             -h|--help|-help)\n\
                echo \"Usage: mxy [options] [folder | file[:line]]\"\n\
                echo \"  -p, --preview        open HTML/Markdown/SVG files in rendered preview\"\n\
                echo \"  -w, --window <id>    target a specific Metaxy window (defaults to \\$METAXY_WINDOW for files)\"\n\
+               echo \"\"\n\
+               echo \"Session commands (talk between terminal tabs):\"\n\
+               echo \"  mxy tabs [--all] [--json]               list open terminal tabs\"\n\
+               echo \"  mxy read <target> [-n 60]               read rendered screen output from a tab\"\n\
+               echo \"  mxy send <target> [--wait] <message>    send a message to another tab\"\n\
+               echo \"  mxy wait <target> [--idle 4]            wait for a tab to finish and print output\"\n\
                exit 0\n\
                ;;\n\
              -p|--preview)\n\
                PREVIEW=\"--preview\"\n\
                ;;\n\
              -w|--window)\n\
+               if [ \"$#\" -lt 2 ]; then\n\
+                 echo \"mxy: $1 requires a window id\" >&2\n\
+                 exit 2\n\
+               fi\n\
                shift\n\
                WIN=\"$1\"\n\
                ;;\n\
@@ -535,6 +571,9 @@ pub fn install_cli() -> Result<String, String> {
          elif [ -f \"$BASE\" ]; then\n\
            IS_FILE=1\n\
            TARGET=\"$(cd \"$(dirname \"$BASE\")\" && pwd)/$(basename \"$BASE\")$LINE\"\n\
+         else\n\
+           echo \"mxy: '$TARGET' is not a file, folder, or command (try 'mxy --help')\" >&2\n\
+           exit 1\n\
          fi\n\
          if [ -z \"$WIN\" ] && [ \"$IS_FILE\" -eq 1 ] && [ -n \"$METAXY_WINDOW\" ]; then\n\
            WIN=\"$METAXY_WINDOW\"\n\

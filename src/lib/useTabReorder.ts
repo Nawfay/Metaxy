@@ -1,6 +1,6 @@
 import { useRef, useState } from "react"
 
-export type TabDrag = {
+type TabDrag = {
   fromIndex: number
   label: string
   x: number

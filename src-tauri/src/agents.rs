@@ -1,5 +1,6 @@
 use crate::tools;
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -8,7 +9,9 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-static DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<DiscoveredSession>)>>> = OnceLock::new();
+type SessionCache = HashMap<String, (Instant, Vec<DiscoveredSession>)>;
+
+static DISCOVERY_CACHE: OnceLock<Mutex<SessionCache>> = OnceLock::new();
 const CACHE_TTL: Duration = Duration::from_secs(8);
 
 #[derive(Serialize, Clone)]
@@ -154,7 +157,7 @@ fn scan_claude(cwds: &[PathBuf], out: &mut Vec<DiscoveredSession>) {
             files.push((mtime_ms(&p), stem.to_string(), cwd_str.clone(), p));
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| Reverse(a.0));
     for (mt, stem, cwd_str, p) in files.into_iter().take(40) {
         let title = extract_claude_title(&p);
         out.push(DiscoveredSession {
@@ -188,7 +191,7 @@ fn scan_codex(cwds: &[PathBuf], out: &mut Vec<DiscoveredSession>) {
     let cwd_set: HashSet<PathBuf> = cwds.iter().cloned().collect();
     let mut files = Vec::new();
     collect_recent_jsonl(&sessions_root, &mut files);
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| Reverse(a.0));
 
     let mut found = 0;
     for (mt, path) in files.into_iter().take(250) {
@@ -339,7 +342,7 @@ pub async fn discover_agent_sessions(roots: Vec<String>) -> Result<Vec<Discovere
         scan_claude(&cwds, &mut out);
         scan_codex(&cwds, &mut out);
         scan_agy(&cwds, &mut out);
-        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out.sort_by_key(|a| Reverse(a.updated_at));
         out.truncate(40);
         Ok(out)
     })

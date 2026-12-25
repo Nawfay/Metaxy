@@ -1,6 +1,6 @@
 import { Menu, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu"
 
-export type MenuEntry = { label: string; action: () => void; enabled?: boolean } | "-" | null | false
+type MenuEntry = { label: string; action: () => void; enabled?: boolean } | "-" | null | false
 
 /** Shows a native context menu at the cursor. */
 export async function popup(entries: MenuEntry[]) {

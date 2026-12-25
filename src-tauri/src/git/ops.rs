@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// Serializes network/remote-ref operations (`fetch`/`pull`/`push`) so background fetches
+/// never race `pull`/`push` on `packed-refs` while keeping local `stage`/`commit` unblocked.
+static REMOTE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Runs a mutation on a worker thread while holding the repo-wide lock.
 async fn locked<T, F>(f: F) -> Result<T, String>
@@ -215,19 +218,6 @@ pub async fn git_discard_all(root: String, path: String) -> Result<OpResult, Str
 }
 
 // ---------------------------------------------------------------- branches
-
-#[tauri::command]
-pub async fn git_branch_create(root: String, name: String, base: String) -> Result<(), String> {
-    locked(move || {
-        let r = Path::new(&root);
-        valid_branch_name(r, &name)?;
-        if branch_exists(r, &name) {
-            return Err(format!("{name} already exists"));
-        }
-        git(r, &["branch", "--no-track", &name, &base]).map(|_| ())
-    })
-    .await
-}
 
 #[tauri::command]
 pub async fn git_branch_delete(root: String, name: String) -> Result<OpResult, String> {
@@ -636,14 +626,27 @@ pub async fn git_skip(root: String, path: String) -> Result<OpResult, String> {
 // ---------------------------------------------------------------- remotes
 
 #[tauri::command]
-pub async fn git_fetch(path: String) -> Result<String, String> {
+pub async fn git_fetch(path: String, silent: Option<bool>) -> Result<String, String> {
+    let is_silent = silent.unwrap_or(false);
     blocking(move || {
+        let _remote_guard = REMOTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cwd = Path::new(&path);
         let remotes = run(cwd, &["remote"])?;
         if remotes.stdout.trim().is_empty() {
             return Ok("no remote".into());
         }
-        git(cwd, &["fetch", "--all", "--prune", "--quiet"]).map(|_| "fetched".into())
+        let mut args = vec![
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=15",
+        ];
+        // Prevent background auto-fetch from popping OpenSSH passphrase dialogs or hanging indefinitely.
+        if is_silent && std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            args.extend_from_slice(&["-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=10"]);
+        }
+        args.extend_from_slice(&["fetch", "--all", "--prune", "--quiet"]);
+        git(cwd, &args).map(|_| "fetched".into())
     })
     .await
 }
@@ -651,6 +654,7 @@ pub async fn git_fetch(path: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn git_pull(root: String, path: String) -> Result<OpResult, String> {
     locked(move || {
+        let _remote_guard = REMOTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let wt = PathBuf::from(&path);
         ensure_idle(&wt)?;
         let rec = Recorder::begin(Path::new(&root), "pull", &[&wt], &[])?;
@@ -671,6 +675,7 @@ pub async fn git_pull(root: String, path: String) -> Result<OpResult, String> {
 #[tauri::command]
 pub async fn git_push(path: String) -> Result<String, String> {
     locked(move || {
+        let _remote_guard = REMOTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let wt = PathBuf::from(&path);
         let st = status(&wt)?;
         let branch = st.branch.ok_or("not on a branch")?;
@@ -715,20 +720,20 @@ pub async fn git_merge_check(root: String, target: String, branch: String) -> Re
 
 // ---------------------------------------------------------------- gitignore
 
-/// Finds all currently-tracked files that now match `.gitignore` and untracks them from the index
-/// (files remain untouched on disk). Returns the count of untracked files.
-fn untrack_ignored(wt: &Path) -> Result<usize, String> {
+/// Lists all currently-tracked files in `wt` that now match `.gitignore`.
+fn ignored_tracked_files(wt: &Path) -> Result<Vec<String>, String> {
     let raw = git(wt, &["ls-files", "-i", "--exclude-standard", "-c", "-z"])?;
-    let matched: Vec<&str> = raw.split('\0').filter(|s| !s.is_empty()).collect();
-    if matched.is_empty() {
-        return Ok(0);
-    }
-    for chunk in matched.chunks(200) {
+    Ok(raw.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
+}
+
+/// Untracks `files` from the git index while keeping them untouched on disk.
+fn untrack_files(wt: &Path, files: &[String]) -> Result<usize, String> {
+    for chunk in files.chunks(200) {
         let mut args = vec!["rm", "--cached", "--quiet", "--"];
-        args.extend(chunk.iter().copied());
+        args.extend(chunk.iter().map(String::as_str));
         git(wt, &args)?;
     }
-    Ok(matched.len())
+    Ok(files.len())
 }
 
 /// Appends a pattern to `<worktree>/.gitignore` (avoiding duplicates) and optionally untracks
@@ -755,7 +760,12 @@ pub async fn git_add_gitignore(root: String, path: String, pattern: String, untr
             next.push('\n');
             fs::write(&gi, next).map_err(|e| e.to_string())?;
         }
-        let untracked = if untrack { untrack_ignored(&wt)? } else { 0 };
+        let untracked = if untrack {
+            let matched = ignored_tracked_files(&wt)?;
+            untrack_files(&wt, &matched)?
+        } else {
+            0
+        };
         rec.commit()?;
 
         let msg = match (already, untracked) {
@@ -774,19 +784,13 @@ pub async fn git_add_gitignore(root: String, path: String, pattern: String, untr
 pub async fn git_apply_gitignore(root: String, path: String) -> Result<OpResult, String> {
     locked(move || {
         let wt = PathBuf::from(&path);
-        let raw = git(&wt, &["ls-files", "-i", "--exclude-standard", "-c", "-z"])?;
-        let matched: Vec<&str> = raw.split('\0').filter(|s| !s.is_empty()).collect();
+        let matched = ignored_tracked_files(&wt)?;
         if matched.is_empty() {
             return Ok(done(".gitignore refreshed (no tracked files matched)"));
         }
         let rec = Recorder::begin(Path::new(&root), "apply .gitignore", &[&wt], &[])?;
-        for chunk in matched.chunks(200) {
-            let mut args = vec!["rm", "--cached", "--quiet", "--"];
-            args.extend(chunk.iter().copied());
-            git(&wt, &args)?;
-        }
+        let n = untrack_files(&wt, &matched)?;
         rec.commit()?;
-        let n = matched.len();
         Ok(done(format!("applied .gitignore · untracked {n} {}", if n == 1 { "file" } else { "files" })))
     })
     .await

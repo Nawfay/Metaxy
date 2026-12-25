@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "metaxy"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "grep-matcher",
  "grep-regex",

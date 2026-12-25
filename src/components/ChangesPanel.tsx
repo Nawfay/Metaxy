@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, ChevronRight, GitBranch, GitCommitHorizontal, Loade
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { api, type BranchDiff, type Commit, type CommitDetails, type FileStatus } from "@/lib/api"
+import { shellQuote } from "@/lib/clis"
 import { popup } from "@/lib/contextMenu"
 import { basename, cn, dirname, mod, plural, timeAgo } from "@/lib/utils"
 import { get, set, toast, useStore } from "@/store"
@@ -16,6 +17,7 @@ import {
   openCommitFileDiff,
   openDiff,
   openFile,
+  openRepo,
   pullGit,
   pushGit,
   refreshGit,
@@ -101,7 +103,7 @@ function FileRow({ wt, f, kind }: { wt: string; f: FileStatus; kind: "conflict" 
         label: "Paste Path into Terminal",
         action: () => {
           const id = get().activeSession
-          if (id && pasteInto(id, f.path)) toast("pasted path into terminal")
+          if (id && pasteInto(id, shellQuote(f.path))) toast("pasted path into terminal")
         },
       },
       "-",
@@ -228,6 +230,7 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
   const tick = useStore((s) => s.focusTick.commit)
   const op = useStore((s) => s.statuses[wt]?.operation)
   const committing = useStore((s) => s.gitOp === "commit")
+  const gitBusy = useStore((s) => !!s.gitBusy)
 
   useEffect(() => {
     if (tick) ref.current?.focus()
@@ -239,7 +242,7 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
   if (op || total === 0) return null
   const all = staged === 0
   const submit = async () => {
-    if (committing || !message.trim()) return
+    if (gitBusy || !message.trim()) return
     if (await commit(wt, message, all)) setMessage("")
   }
   return (
@@ -262,7 +265,7 @@ function CommitBox({ wt, staged, total }: { wt: string; staged: number; total: n
         size="sm"
         variant="default"
         className="mt-1 w-full"
-        disabled={committing || !message.trim()}
+        disabled={gitBusy || !message.trim()}
         onClick={() => void submit()}
         title={`${mod}↵`}
       >
@@ -366,7 +369,6 @@ function CommitHoverCard({
   commit: c,
   details,
   rect,
-  wt,
   onEnter,
   onLeave,
   onPickFile,
@@ -374,7 +376,6 @@ function CommitHoverCard({
   commit: Commit
   details: CommitDetails | undefined
   rect: { left: number; top: number }
-  wt: string
   onEnter: () => void
   onLeave: () => void
   onPickFile: (d: CommitDetails, filePath: string) => void
@@ -475,8 +476,6 @@ function CommitHoverCard({
           copy {c.short}
         </button>
       </div>
-      {/* Keep wt referenced cleanly for future quick actions */}
-      <span className="hidden">{wt}</span>
     </div>
   )
 }
@@ -675,7 +674,6 @@ function History({ wt }: { wt: string }) {
           commit={hover.commit}
           details={cache[hover.commit.hash]}
           rect={hover.rect}
-          wt={wt}
           onEnter={() => clearTimeout(closeTimer.current)}
           onLeave={scheduleCloseHover}
           onPickFile={inspectFile}
@@ -712,7 +710,6 @@ export function ChangesPanel() {
               onClick={() =>
                 void gitAction("initializing repository", async () => {
                   await api.init(root)
-                  const { openRepo } = await import("@/workspace")
                   await openRepo(root)
                   return "initialized git repository"
                 })
@@ -773,7 +770,10 @@ export function ChangesPanel() {
             gitFetching
               ? "Fetching from remote…"
               : lastFetchedAt
-                ? `Fetch & refresh (fetched ${timeAgo(lastFetchedAt)})`
+                ? (() => {
+                    const ago = timeAgo(lastFetchedAt)
+                    return `Fetch & refresh (${ago === "now" ? "fetched just now" : `fetched ${ago} ago`})`
+                  })()
                 : "Fetch & refresh"
           }
           onClick={() => void fetchGit()}

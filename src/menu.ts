@@ -56,7 +56,7 @@ async function chooseFolder() {
   if (dir) await openFolder(dir).catch((e) => toast(String(e), { error: true }))
 }
 
-export async function newShellHere() {
+async function newShellHere() {
   const cwd = get().active
   if (cwd) {
     set({ terminalOpen: true })
@@ -283,8 +283,11 @@ export async function installMenu() {
     await windowMenu.setAsWindowsMenuForNSApp().catch(() => {})
     await refreshRecent()
   }
-  await activate()
-  void getCurrentWindow().onFocusChanged(({ payload: focused }) => focused && void activate())
+  const win = getCurrentWindow()
+  if (win.label === "main" || (await win.isFocused().catch(() => false))) {
+    await activate()
+  }
+  void win.onFocusChanged(({ payload: focused }) => focused && void activate())
 
   onKeybindsChange(syncAccelerators)
 

@@ -24,7 +24,7 @@ export type Worktree = {
   main: boolean
 }
 export type FileStatus = { path: string; orig: string | null; x: string; y: string; conflict: boolean; untracked: boolean }
-export type Operation = { kind: string; step: number | null; total: number | null; onto: string | null }
+type Operation = { kind: string; step: number | null; total: number | null; onto: string | null }
 export type Status = {
   branch: string | null
   head: string | null
@@ -48,7 +48,7 @@ export type Branch = {
 }
 export type Check = { branch: string; ahead: number; behind: number; clean: boolean | null; conflicts: string[]; touched: string[] }
 export type Commit = { hash: string; short: string; subject: string; author: string; date: number; refs: string }
-export type CommitFile = { path: string; status: string; added: number | null; deleted: number | null }
+type CommitFile = { path: string; status: string; added: number | null; deleted: number | null }
 export type CommitDetails = {
   hash: string
   short: string
@@ -123,6 +123,8 @@ export const api = {
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   readClipboard: () => invoke<string>("read_clipboard"),
   copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),
+  copyImage: (path: string) => invoke<void>("copy_image", { path }),
+  copyImageBytes: (bytes: Uint8Array) => invoke<void>("copy_image_bytes", bytes),
   readClipboardFiles: () => invoke<{ paths: string[]; hasImage: boolean }>("read_clipboard_files"),
   pasteClipboardImage: (destDir?: string | null) => invoke<string | null>("paste_clipboard_image", { destDir: destDir ?? null }),
   notesLoad: (key: string) => invoke<string>("notes_load", { key }),
@@ -130,12 +132,21 @@ export const api = {
   searchText: (root: string, query: string, regex: boolean, caseSensitive: boolean, limit = 2000) =>
     invoke<{ hits: Hit[]; truncated: boolean }>("search_text", { root, query, regex, caseSensitive, limit }),
 
-  termSpawn: (cwd: string, command: string | null, cols: number, rows: number, onData: Channel<ArrayBuffer | string>) =>
-    invoke<string>("term_spawn", { cwd, command, cols, rows, onData }),
+  termSpawn: (
+    cwd: string,
+    command: string | null,
+    title: string | null,
+    cols: number,
+    rows: number,
+    onData: Channel<ArrayBuffer | string>,
+  ) => invoke<string>("term_spawn", { cwd, command, title, cols, rows, onData }),
   termWrite: (id: string, data: string) => invoke<void>("term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termKill: (id: string) => invoke<void>("term_kill", { id }),
   termForeground: (ids: string[]) => invoke<Record<string, string>>("term_foreground", { ids }),
+  termSetTitle: (id: string, title: string) => invoke<void>("term_set_title", { id, title }),
+  setIpcEnabled: (enabled: boolean) => invoke<void>("set_ipc_enabled", { enabled }),
+  ipcReply: (requestId: number, text: string | null) => invoke<void>("ipc_reply", { requestId, text }),
   discoverAgentSessions: (roots: string[]) => invoke<DiscoveredSession[]>("discover_agent_sessions", { roots }),
   deleteAgentSession: (agent: string, sessionId: string, cwd?: string) =>
     invoke<void>("delete_agent_session", { agent, sessionId, cwd: cwd ?? null }),
@@ -161,7 +172,6 @@ export const api = {
   commit: (path: string, message: string, all: boolean) => invoke<string>("git_commit", { path, message, all }),
   discard: (root: string, path: string, files: string[]) => invoke<OpResult>("git_discard", { root, path, files }),
   discardAll: (root: string, path: string) => invoke<OpResult>("git_discard_all", { root, path }),
-  branchCreate: (root: string, name: string, base: string) => invoke<void>("git_branch_create", { root, name, base }),
   branchDelete: (root: string, name: string) => invoke<OpResult>("git_branch_delete", { root, name }),
   branchRename: (root: string, from: string, to: string) => invoke<OpResult>("git_branch_rename", { root, from, to }),
   switchBranch: (root: string, path: string, branch: string, createFrom?: string) =>
@@ -177,7 +187,7 @@ export const api = {
   continueOp: (path: string) => invoke<OpResult>("git_continue", { path }),
   abortOp: (root: string, path: string) => invoke<OpResult>("git_abort", { root, path }),
   skipOp: (root: string, path: string) => invoke<OpResult>("git_skip", { root, path }),
-  fetch: (path: string) => invoke<string>("git_fetch", { path }),
+  fetch: (path: string, silent = false) => invoke<string>("git_fetch", { path, silent }),
   pull: (root: string, path: string) => invoke<OpResult>("git_pull", { root, path }),
   push: (path: string) => invoke<string>("git_push", { path }),
   undo: (root: string) => invoke<string>("git_undo", { root }),
@@ -195,4 +205,6 @@ export const api = {
   onFsChanged: (fn: (paths: string[]) => void) =>
     getCurrentWebviewWindow().listen<{ paths: string[] }>("fs-changed", (e) => fn(e.payload.paths)),
   onGitChanged: (fn: () => void) => getCurrentWebviewWindow().listen("git-changed", () => fn()),
+  onIpcReadScreen: (fn: (req: { requestId: number; ptyId: string; lines: number }) => void) =>
+    getCurrentWebviewWindow().listen<{ requestId: number; ptyId: string; lines: number }>("ipc-read-screen", (e) => fn(e.payload)),
 }

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { editor } from "@/editor/controller"
 import { api } from "@/lib/api"
 import { dirname } from "@/lib/utils"
-import { toast, useStore } from "@/store"
+import { set, toast, useStore } from "@/store"
 import { openFile } from "@/workspace"
 
 marked.setOptions({ gfm: true, breaks: false })
@@ -13,14 +13,15 @@ export function MarkdownView({ path }: { path: string }) {
   const editTick = useStore((s) => s.editTick)
   const containerRef = useRef<HTMLDivElement>(null)
   const [text, setText] = useState(() => editor.getText(path))
+  const prevPathRef = useRef(path)
 
-  // Immediate refresh on file switch.
+  // Immediate refresh on file switch; debounced while typing so split mode never blocks keystrokes on large docs.
   useEffect(() => {
-    setText(editor.getText(path))
-  }, [path])
-
-  // Debounced refresh while typing so split mode never blocks keystrokes on large docs.
-  useEffect(() => {
+    if (prevPathRef.current !== path) {
+      prevPathRef.current = path
+      setText(editor.getText(path))
+      return
+    }
     const t = setTimeout(() => {
       const next = editor.getText(path)
       setText((prev) => (prev === next ? prev : next))
@@ -107,7 +108,11 @@ export function MarkdownView({ path }: { path: string }) {
   }
 
   return (
-    <div ref={containerRef} className="h-full w-full overflow-y-auto bg-[hsl(var(--editor-bg))] px-8 py-7">
+    <div
+      ref={containerRef}
+      onPointerDown={() => set({ focusArea: "editor" })}
+      className="h-full w-full overflow-y-auto bg-[hsl(var(--editor-bg))] px-8 py-7"
+    >
       <article
         className="md-prose selectable mx-auto max-w-2xl"
         onClick={handleClick}

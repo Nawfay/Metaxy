@@ -11,7 +11,7 @@ import { popup } from "@/lib/contextMenu"
 import { formatAccelerator, useKeybinds } from "@/lib/keybinds"
 import { basename, cn, storage, tildify } from "@/lib/utils"
 import { set, toast, useStore, type LiveSessionInfo } from "@/store"
-import { activateSession, killAll, killLiveSession } from "@/terminal/sessions"
+import { activateSession, closeSession, killAll } from "@/terminal/sessions"
 import { forgetRepo, openRepo, pickFolder, recentRepos } from "@/workspace"
 import { ThemeToggle } from "./ThemeToggle"
 
@@ -419,7 +419,7 @@ export function Welcome() {
                       <button
                         type="button"
                         title="Kill terminal"
-                        onClick={() => killLiveSession(item.id)}
+                        onClick={() => closeSession(item.id)}
                         className="invisible shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:text-destructive group-hover:visible"
                       >
                         <X className="h-3.5 w-3.5" />

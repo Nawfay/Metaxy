@@ -4,12 +4,13 @@ import { CliIcon } from "@/components/CliIcon"
 import { FileIcon } from "@/components/FileIcon"
 import { Button } from "@/components/ui/button"
 import { Field, Kbd, Modal, inputClass } from "@/components/ui/modal"
+import { editor } from "@/editor/controller"
 import { api, type DiscoveredSession, type LandStrategy, type OpEntry } from "@/lib/api"
 import { getClis } from "@/lib/clis"
 import { fuzzyFilter } from "@/lib/fuzzy"
 import { pathMatchesHidden } from "@/lib/settings"
 import { basename, cn, dirname, mod, storage, tildify, timeAgo } from "@/lib/utils"
-import { branchLabel, set, showTab, toast, useStore, type NoteDraft } from "@/store"
+import { branchLabel, get, set, showTab, toast, useStore, type NoteDraft } from "@/store"
 import { newSession } from "@/terminal/sessions"
 import { addNote, createWorktree, createWorktreeWithFork, gitAction, landBranch, openFile, refreshGit } from "@/workspace"
 
@@ -529,15 +530,18 @@ function OpLog() {
   useEffect(load, [root])
 
   const restore = async (e: OpEntry) => {
-    set({ gitBusy: "restoring" })
+    await editor.flush()
+    set({ gitBusy: "restoring", gitOp: "other" })
     try {
       await api.restoreEntry(root, e.id)
+      for (const f of get().files) void editor.external(f)
+      set((s) => ({ treeTick: s.treeTick + 1, dirtyDirs: [] }))
       toast(`restored state from before: ${e.label}`)
       load()
     } catch (err) {
       toast(String(err), { error: true })
     } finally {
-      set({ gitBusy: null })
+      set({ gitBusy: null, gitOp: null })
       await refreshGit()
     }
   }

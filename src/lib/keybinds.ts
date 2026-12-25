@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { isMac, storage } from "./utils"
 
-export type KeybindGroup = "Workspace" | "Panels & Sidebar" | "Terminal & Editor" | "Git & Worktrees"
+type KeybindGroup = "Workspace" | "Panels & Sidebar" | "Terminal & Editor" | "Git & Worktrees"
 
 export const KEYBIND_GROUPS: readonly KeybindGroup[] = [
   "Workspace",
@@ -46,7 +46,7 @@ export const KEYBIND_DEFS = [
 ] as const
 
 export type KeybindId = (typeof KEYBIND_DEFS)[number]["id"]
-export type KeybindMap = Record<KeybindId, string>
+type KeybindMap = Record<KeybindId, string>
 
 const STORAGE_KEY = "metaxy:keybinds"
 
@@ -76,10 +76,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (e.key === STORAGE_KEY || e.key === null) syncKeybindsFromStorage()
   })
-}
-
-export function getKeybinds(): KeybindMap {
-  return current
 }
 
 export function getKeybind(id: KeybindId): string {
@@ -202,9 +198,4 @@ export function eventToAccelerator(e: KeyboardEvent): string | null {
   if (e.shiftKey) parts.push("Shift")
   parts.push(key)
   return parts.join("+")
-}
-
-export function matchesAccelerator(e: KeyboardEvent, accel: string): boolean {
-  const actual = eventToAccelerator(e)
-  return actual !== null && actual.toLowerCase() === accel.toLowerCase()
 }

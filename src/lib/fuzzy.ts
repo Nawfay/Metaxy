@@ -3,7 +3,7 @@
  * null means no match. Favors matches in the file name, consecutive runs,
  * and matches right after a separator.
  */
-export function fuzzyScore(query: string, path: string): { score: number; hits: number[] } | null {
+function fuzzyScore(query: string, path: string): { score: number; hits: number[] } | null {
   if (!query) return { score: 0, hits: [] }
   const q = query.toLowerCase().replace(/\s+/g, "")
   const p = path.toLowerCase()

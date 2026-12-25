@@ -25,6 +25,28 @@ jobs:
 
       - run: npm ci
 
+      - name: Extract release notes
+        id: notes
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES=$(awk -v tag="## ${TAG}" '
+            $0 == tag { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d')
+          {
+            echo "body<<METAXY_NOTES_EOF"
+            if [ -n "$NOTES" ]; then
+              printf '%s\n\n---\n\n' "$NOTES"
+            fi
+            printf '### Install\n'
+            printf 'Download the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel) and drag `Metaxy.app` into `/Applications`.\n\n'
+            printf "Since this build isn't notarized yet, run once if macOS blocks opening it:\n"
+            printf '```sh\nxattr -cr /Applications/Metaxy.app\n```\n'
+            echo "METAXY_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build & publish Apple Silicon (aarch64)
         uses: tauri-apps/tauri-action@v0
         env:
@@ -34,13 +56,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Metaxy v__VERSION__"
-          releaseBody: |
-            Download the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel) and drag `Metaxy.app` into `/Applications`.
-
-            Since this build isn't notarized yet, run once if macOS blocks opening it:
-            ```sh
-            xattr -cr /Applications/Metaxy.app
-            ```
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: --target aarch64-apple-darwin
@@ -54,13 +70,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Metaxy v__VERSION__"
-          releaseBody: |
-            Download the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel) and drag `Metaxy.app` into `/Applications`.
-
-            Since this build isn't notarized yet, run once if macOS blocks opening it:
-            ```sh
-            xattr -cr /Applications/Metaxy.app
-            ```
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: --target x86_64-apple-darwin

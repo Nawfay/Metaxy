@@ -4,7 +4,7 @@ import { api, type Check, type LandStrategy, type OpResult, type Status } from "
 import { getRepoSettings } from "@/lib/clis"
 import { basename, dirname, plural, relative, storage, uid, within } from "@/lib/utils"
 import { get, set, showTab, toast, worktreeFor, type GitOp, type Note } from "@/store"
-import { enterHome, newSession, restoreSessions } from "@/terminal/sessions"
+import { closeSession, enterHome, forkSession, liveTerminal, newSession, restoreSessions } from "@/terminal/sessions"
 
 // ---------------------------------------------------------------- recents
 
@@ -220,23 +220,27 @@ export async function pushGit(wt?: string) {
   await gitAction("pushing", () => api.push(targetWt), { op: "push" })
 }
 
-let fetchInFlight: Promise<void> | null = null
+const fetchInFlightByRepo = new Map<string, Promise<void>>()
 
 /** Fetches from remote and refreshes all git status. When `silent` is true (auto-fetch), network errors are ignored quietly. */
 export function fetchGit(opts: { silent?: boolean } = {}): Promise<void> {
-  if (fetchInFlight) return fetchInFlight
   const repo = get().repo
   const wt = get().active
   if (!repo || !repo.isGit || !wt) return refreshGit()
 
+  const existing = fetchInFlightByRepo.get(repo.root)
+  if (existing) return existing
+
+  const repoRoot = repo.root
   const silent = !!opts.silent
   const started = Date.now()
-  fetchInFlight = (async () => {
+  const promise = (async () => {
     set(silent ? { gitFetching: true } : { gitFetching: true, gitBusy: "fetching", gitOp: "fetch" })
     try {
-      const result = await api.fetch(wt)
+      const result = await api.fetch(wt, silent)
+      if (get().repo?.root !== repoRoot) return
       await refreshGit()
-      if (get().repo?.root !== repo.root) return
+      if (get().repo?.root !== repoRoot) return
       if (result !== "no remote") set({ lastFetchedAt: Date.now() })
       if (!silent) {
         const st = get().statuses[wt]
@@ -251,23 +255,27 @@ export function fetchGit(opts: { silent?: boolean } = {}): Promise<void> {
         }
       }
     } catch (e) {
+      if (get().repo?.root !== repoRoot) return
       await refreshGit()
-      if (!silent) toast(String(e), { error: true })
+      if (!silent && get().repo?.root === repoRoot) toast(String(e), { error: true })
     } finally {
       // Keep manual spin visible briefly so even instant fetches give unmistakable feedback.
-      if (!silent) {
+      if (!silent && get().repo?.root === repoRoot) {
         const elapsed = Date.now() - started
         if (elapsed < 400) await new Promise((r) => setTimeout(r, 400 - elapsed))
       }
-      set((s) => ({
-        gitFetching: false,
-        gitBusy: !silent && s.gitOp === "fetch" ? null : s.gitBusy,
-        gitOp: !silent && s.gitOp === "fetch" ? null : s.gitOp,
-      }))
-      fetchInFlight = null
+      fetchInFlightByRepo.delete(repoRoot)
+      if (get().repo?.root === repoRoot) {
+        set((s) => ({
+          gitFetching: false,
+          gitBusy: !silent && s.gitOp === "fetch" ? null : s.gitBusy,
+          gitOp: !silent && s.gitOp === "fetch" ? null : s.gitOp,
+        }))
+      }
     }
   })()
-  return fetchInFlight
+  fetchInFlightByRepo.set(repoRoot, promise)
+  return promise
 }
 
 export async function undoGit() {
@@ -277,6 +285,8 @@ export async function undoGit() {
   set({ gitBusy: "undoing", gitOp: "other" })
   try {
     const label = await api.undo(root)
+    for (const f of get().files) void editor.external(f)
+    set((s) => ({ treeTick: s.treeTick + 1, dirtyDirs: [] }))
     toast(`undid: ${label}`)
   } catch (e) {
     toast(String(e), { error: true })
@@ -288,20 +298,24 @@ export async function undoGit() {
 
 // ---------------------------------------------------------------- worktrees
 
-export async function createWorktree(opts: { branch: string; base: string | null; open: string | null }) {
+async function addAndActivateWorktree(branch: string, base: string | null): Promise<string | null> {
   const repo = get().repo
-  if (!repo) return
+  if (!repo) return null
   const settings = getRepoSettings(repo.root)
-  const res = await gitAction(`creating ${opts.branch}`, async () => {
-    const wt = await api.worktreeAdd(repo.root, opts.branch, opts.base, null, settings.copy)
+  const res = await gitAction(`creating ${branch}`, async () => {
+    const wt = await api.worktreeAdd(repo.root, branch, base, null, settings.copy)
     const extra = wt.copied.length ? ` · copied ${wt.copied.join(", ")}` : ""
     return { message: `created ${wt.branch}${extra}`, conflicts: false, worktree: null, path: wt.path }
   })
-  if (!res) return
-  await refreshGit()
+  if (!res) return null
   setActive(res.path)
   if (settings.setup.trim()) await newSession({ cwd: res.path, command: settings.setup, title: "setup" })
-  if (opts.open !== null) await newSession({ cwd: res.path, command: opts.open })
+  return res.path
+}
+
+export async function createWorktree(opts: { branch: string; base: string | null; open: string | null }) {
+  const path = await addAndActivateWorktree(opts.branch, opts.base)
+  if (path && opts.open !== null) await newSession({ cwd: path, command: opts.open })
 }
 
 export async function removeWorktree(path: string, deleteBranch: boolean) {
@@ -319,7 +333,6 @@ export async function removeWorktree(path: string, deleteBranch: boolean) {
     .filter(Boolean)
     .join(" ")
   if (!(await api.confirm({ title: "Remove worktree", message: `Remove ${what}?\n\n${detail}`, okLabel: "Remove" }))) return
-  const { closeSession } = await import("@/terminal/sessions")
   running.forEach((s) => closeSession(s.id))
   for (const f of get().files.filter((f) => within(path, f))) await editor.close(f)
   if (get().active === path) setActive(repo.root)
@@ -427,13 +440,16 @@ export async function openFile(path: string, line?: number) {
 }
 
 export async function onFsChanged(paths: string[]) {
-  const { worktrees, active, repo } = get()
+  const { worktrees, active, repo, files } = get()
   for (const p of paths) {
     if (editor.isOpen(p)) void editor.external(p)
     const w = worktreeFor(p, worktrees)
     if (w && repo?.isGit) refreshStatusSoon(w.path)
     if (active && within(active, p)) {
       pendingDirtyDirs.add(dirname(p))
+      pendingDirtyDirs.add(p)
+    } else if (files.includes(p)) {
+      // Allow open media tabs from another worktree to live-refresh too.
       pendingDirtyDirs.add(p)
     }
   }
@@ -526,7 +542,6 @@ export async function saveSelectionAsNote() {
       return
     }
   }
-  const { liveTerminal } = await import("@/terminal/sessions")
   const term = liveTerminal(activeSession)
   const text = term?.getSelection() ?? ""
   if (!text.trim()) {
@@ -559,22 +574,11 @@ export async function createWorktreeWithFork(opts: {
   title?: string
   command?: string
 }) {
-  const repo = get().repo
-  if (!repo) return
-  const settings = getRepoSettings(repo.root)
-  const res = await gitAction(`creating ${opts.branch}`, async () => {
-    const wt = await api.worktreeAdd(repo.root, opts.branch, opts.base, null, settings.copy)
-    const extra = wt.copied.length ? ` · copied ${wt.copied.join(", ")}` : ""
-    return { message: `created ${wt.branch}${extra}`, conflicts: false, worktree: null, path: wt.path }
-  })
-  if (!res) return
-  await refreshGit()
-  setActive(res.path)
-  if (settings.setup.trim()) await newSession({ cwd: res.path, command: settings.setup, title: "setup" })
-  const { forkSession } = await import("@/terminal/sessions")
+  const path = await addAndActivateWorktree(opts.branch, opts.base)
+  if (!path) return
   await forkSession({
     sourceCwd: opts.sourceCwd,
-    targetCwd: res.path,
+    targetCwd: path,
     agentId: opts.agentId,
     sessionId: opts.sessionId,
     title: opts.title ? `${opts.title} (${opts.branch})` : undefined,

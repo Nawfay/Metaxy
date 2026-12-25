@@ -1,11 +1,16 @@
 import { convertFileSrc } from "@tauri-apps/api/core"
-import { ExternalLink, Film, Grid2x2, Maximize2, Minus, Music, Plus } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { Copy, ExternalLink, Film, Grid2x2, Maximize2, Minus, Music, Plus } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { editor } from "@/editor/controller"
 import { api } from "@/lib/api"
-import { basename, cn } from "@/lib/utils"
-import { useStore } from "@/store"
-import { mediaKind } from "./FileIcon"
+import { copyImageFile, registerMediaClipboard } from "@/lib/clipboard"
+import { shellQuote } from "@/lib/clis"
+import { popup } from "@/lib/contextMenu"
+import { basename, cn, relative } from "@/lib/utils"
+import { get, set, toast, useStore, worktreeFor } from "@/store"
+import { pasteInto } from "@/terminal/sessions"
+import { isSvgFile, mediaKind } from "./FileIcon"
 
 function formatDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return ""
@@ -16,13 +21,13 @@ function formatDuration(sec: number): string {
 
 export function MediaView({ path }: { path: string }) {
   const kind = mediaKind(path)
-  const treeTick = useStore((s) => s.treeTick)
-  const dirtyDirs = useStore((s) => s.dirtyDirs)
+  const isSvg = isSvgFile(path)
   const [version, setVersion] = useState(0)
   const [zoom, setZoom] = useState<number | "fit">("fit")
   const [checker, setChecker] = useState(false)
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
+  const [posterPath, setPosterPath] = useState<string | null>(null)
   const [poster, setPoster] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
 
@@ -31,18 +36,20 @@ export function MediaView({ path }: { path: string }) {
     setZoom("fit")
     setDims(null)
     setDuration(null)
+    setPosterPath(null)
     setPoster(null)
     setFailed(false)
   }, [path])
 
-  // Only bust cache / retry decode when THIS media file itself changed on disk (not on unrelated repo edits).
+  // Subscribe imperatively so unrelated repo edits never re-render MediaView; only reload when THIS file changes.
   useEffect(() => {
-    if (treeTick === 0) return
-    if (dirtyDirs.includes(path)) {
-      setVersion((v) => v + 1)
-      setFailed(false)
-    }
-  }, [treeTick, dirtyDirs, path])
+    return useStore.subscribe((s, prev) => {
+      if (s.treeTick !== prev.treeTick && s.dirtyDirs.includes(path)) {
+        setVersion((v) => v + 1)
+        setFailed(false)
+      }
+    })
+  }, [path])
 
   useEffect(() => {
     if (kind !== "video") return
@@ -50,7 +57,10 @@ export function MediaView({ path }: { path: string }) {
     void api
       .videoThumbnail(path)
       .then((thumb) => {
-        if (alive && thumb) setPoster(convertFileSrc(thumb))
+        if (alive && thumb) {
+          setPosterPath(thumb)
+          setPoster(convertFileSrc(thumb))
+        }
       })
       .catch(() => {})
     return () => {
@@ -61,9 +71,94 @@ export function MediaView({ path }: { path: string }) {
   // Cache-bust only when this specific file changed so agent-regenerated PNGs/SVGs/videos refresh live without bloating WebKit's image cache.
   const src = useMemo(() => (version === 0 ? convertFileSrc(path) : `${convertFileSrc(path)}?v=${version}`), [path, version])
 
+  const copyImagePixels = useCallback(async () => {
+    try {
+      await copyImageFile(path, dims)
+      toast("copied image")
+    } catch (err) {
+      toast(String(err), { error: true })
+    }
+  }, [path, dims])
+
+  const copyFileObject = useCallback(async () => {
+    try {
+      await api.copyFiles([path])
+      toast(`copied ${basename(path)}`)
+    } catch (err) {
+      toast(String(err), { error: true })
+    }
+  }, [path])
+
+  const copySvgMarkup = useCallback(async () => {
+    try {
+      const text = editor.getText(path) || (await api.readText(path))
+      await api.copyText(text)
+      toast("copied SVG markup")
+    } catch (err) {
+      toast(String(err), { error: true })
+    }
+  }, [path])
+
+  // Keep a stable ref so `onLoad` -> `setDims` never unregisters and resets `mediaViewActive`.
+  const copyRef = useRef<() => void>(() => {})
+  copyRef.current = () => {
+    if (kind === "image" && !failed) void copyImagePixels()
+    else void copyFileObject()
+  }
+
+  useEffect(() => {
+    registerMediaClipboard(() => copyRef.current())
+    return () => registerMediaClipboard(null)
+  }, [])
+
+  const openContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    set({ focusArea: "editor" })
+    const st = get()
+    const w = worktreeFor(path, st.worktrees)
+    const relBase = w?.path ?? st.active
+    const relPath = relBase ? relative(relBase, path) : basename(path)
+    const activeTab = st.activeSession
+    const canPaste = !!activeTab && !!st.runtime[activeTab]?.live
+
+    void popup([
+      kind === "image" && !failed && { label: "Copy Image", action: () => void copyImagePixels() },
+      isSvg && { label: "Copy SVG Code", action: () => void copySvgMarkup() },
+      kind === "video" &&
+        Boolean(posterPath) && {
+          label: "Copy Thumbnail Image",
+          action: () =>
+            void api
+              .copyImage(posterPath!)
+              .then(() => toast("copied thumbnail"))
+              .catch((err) => toast(String(err), { error: true })),
+        },
+      { label: "Copy File", action: () => void copyFileObject() },
+      "-",
+      canPaste && {
+        label: "Paste Path into Terminal",
+        action: () => {
+          if (activeTab && pasteInto(activeTab, shellQuote(relPath))) toast("pasted path into terminal")
+        },
+      },
+      { label: "Copy Path", action: () => void api.copyText(path).then(() => toast("copied path")) },
+      { label: "Copy Relative Path", action: () => void api.copyText(relPath).then(() => toast("copied relative path")) },
+      { label: "Copy Name", action: () => void api.copyText(basename(path)).then(() => toast("copied name")) },
+      "-",
+      { label: "Reveal in Finder", action: () => void api.reveal(path) },
+      { label: "Open in Default App", action: () => void api.openExternal(path) },
+    ])
+  }
+
   if (failed) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
+      <div
+        data-media-view={path}
+        onPointerDown={() => set({ focusArea: "editor" })}
+        onContextMenu={openContextMenu}
+        className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground"
+      >
         {poster && (
           <img
             src={poster}
@@ -76,17 +171,28 @@ export function MediaView({ path }: { path: string }) {
             ? "Couldn't display this image (the file may be empty or corrupted)."
             : "This media format can't be played inline in WebKit."}
         </p>
-        <Button size="sm" variant="outline" onClick={() => void api.openExternal(path)}>
-          <ExternalLink className="!size-3.5" />
-          Open in default app
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => void copyFileObject()}>
+            <Copy className="!size-3.5" />
+            Copy file
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void api.openExternal(path)}>
+            <ExternalLink className="!size-3.5" />
+            Open in default app
+          </Button>
+        </div>
       </div>
     )
   }
 
   if (kind === "video") {
     return (
-      <div className="relative flex h-full w-full flex-col bg-background">
+      <div
+        data-media-view={path}
+        onPointerDown={() => set({ focusArea: "editor" })}
+        onContextMenu={openContextMenu}
+        className="relative flex h-full w-full flex-col bg-background"
+      >
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6">
           <video
             key={src}
@@ -117,9 +223,14 @@ export function MediaView({ path }: { path: string }) {
               <span className="font-mono text-muted-foreground/70">· {formatDuration(duration)}</span>
             )}
           </span>
-          <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
-            <ExternalLink className="!size-3" />
-          </Button>
+          <div className="flex items-center gap-0.5">
+            <Button size="icon-sm" title="Copy file" onClick={() => void copyFileObject()}>
+              <Copy className="!size-3" />
+            </Button>
+            <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
+              <ExternalLink className="!size-3" />
+            </Button>
+          </div>
         </div>
       </div>
     )
@@ -127,7 +238,12 @@ export function MediaView({ path }: { path: string }) {
 
   if (kind === "audio") {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-4 p-6">
+      <div
+        data-media-view={path}
+        onPointerDown={() => set({ focusArea: "editor" })}
+        onContextMenu={openContextMenu}
+        className="flex h-full w-full flex-col items-center justify-center gap-4 p-6"
+      >
         <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border bg-muted/20 p-6">
           <Music className="h-8 w-8 text-muted-foreground/70" />
           <p className="max-w-full truncate text-sm font-medium text-foreground">{basename(path)}</p>
@@ -147,7 +263,12 @@ export function MediaView({ path }: { path: string }) {
   }
 
   return (
-    <div className="relative flex h-full w-full flex-col bg-background">
+    <div
+      data-media-view={path}
+      onPointerDown={() => set({ focusArea: "editor" })}
+      onContextMenu={openContextMenu}
+      className="relative flex h-full w-full flex-col bg-background"
+    >
       <div
         className={cn(
           "flex min-h-0 flex-1 items-center justify-center overflow-auto p-6",
@@ -177,6 +298,9 @@ export function MediaView({ path }: { path: string }) {
           {dims ? `${dims.w} × ${dims.h}` : basename(path)}
         </span>
         <div className="flex items-center gap-0.5">
+          <Button size="icon-sm" title="Copy image (⌘C)" onClick={() => void copyImagePixels()}>
+            <Copy className="!size-3" />
+          </Button>
           <Button size="icon-sm" active={checker} title="Toggle transparency grid" onClick={() => setChecker((c) => !c)}>
             <Grid2x2 className="!size-3" />
           </Button>

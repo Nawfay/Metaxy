@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { editor } from "@/editor/controller"
 import { useStore } from "@/store"
 
@@ -6,19 +6,22 @@ import { useStore } from "@/store"
 export function HtmlView({ path, reloadTick }: { path: string; reloadTick: number }) {
   const editTick = useStore((s) => s.editTick)
   const [srcDoc, setSrcDoc] = useState(() => editor.getText(path))
+  const prevRef = useRef({ path, reloadTick })
 
-  // Immediate update when switching files or pressing manual reload.
+  // Immediate update when switching files or pressing manual reload; debounced while typing or receiving external edits.
   useEffect(() => {
-    setSrcDoc(editor.getText(path))
-  }, [path, reloadTick])
-
-  // Debounced update while typing or receiving external agent edits.
-  useEffect(() => {
-    const t = setTimeout(() => {
+    const immediate = prevRef.current.path !== path || prevRef.current.reloadTick !== reloadTick
+    prevRef.current = { path, reloadTick }
+    if (immediate) {
       setSrcDoc(editor.getText(path))
+      return
+    }
+    const t = setTimeout(() => {
+      const next = editor.getText(path)
+      setSrcDoc((prev) => (prev === next ? prev : next))
     }, 180)
     return () => clearTimeout(t)
-  }, [path, editTick])
+  }, [path, reloadTick, editTick])
 
   return (
     <div className="h-full w-full bg-white">

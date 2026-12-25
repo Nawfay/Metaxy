@@ -22,7 +22,7 @@ import { buildCliCommand, getCli, inferCli, useClis, type Cli } from "@/lib/clis
 import { popup } from "@/lib/contextMenu"
 import { formatAccelerator, useKeybinds } from "@/lib/keybinds"
 import { useTabReorder } from "@/lib/useTabReorder"
-import { basename, cn, mod, tildify } from "@/lib/utils"
+import { basename, cn, mod, tildify, timeAgo } from "@/lib/utils"
 import { branchLabel, set, toast, useStore, worktreeFor, type Session, type TerminalDock } from "@/store"
 import {
   activateSession,
@@ -47,15 +47,6 @@ const DOCK_OPTIONS: { value: TerminalDock; label: string; Icon: typeof PanelRigh
   { value: "right", label: "Dock right", Icon: PanelRight },
   { value: "bottom", label: "Dock bottom", Icon: PanelBottom },
 ]
-
-function shortAgo(ts: number): string {
-  if (!ts) return ""
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (s < 60) return "now"
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  return `${Math.floor(s / 86400)}d`
-}
 
 function discoveryRoots(): string[] {
   const { active, repo, worktrees } = useStore.getState()
@@ -715,7 +706,7 @@ function SessionLauncher({ draftTab }: { draftTab?: Session }) {
                       <Trash2 className="h-3 w-3" />
                     </button>
                     <span className="shrink-0 pl-1 text-[10.5px] tabular-nums text-muted-foreground/50 group-hover:hidden">
-                      {shortAgo(s.updatedAt)}
+                      {timeAgo(s.updatedAt)}
                     </span>
                   </div>
                 )
