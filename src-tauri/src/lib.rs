@@ -74,6 +74,7 @@ pub fn run() {
             files::reveal,
             files::open_external,
             files::video_thumbnail,
+            files::image_preview,
             files::copy_text,
             files::read_clipboard,
             files::copy_files,

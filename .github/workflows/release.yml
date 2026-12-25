@@ -74,3 +74,9 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --target x86_64-apple-darwin
+
+      - name: Sync release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES_BODY: ${{ steps.notes.outputs.body }}
+        run: gh release edit "${GITHUB_REF_NAME}" --notes "$NOTES_BODY"

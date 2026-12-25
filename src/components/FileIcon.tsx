@@ -797,10 +797,19 @@ export function mediaKind(path: string): MediaKind {
   const name = basename(path).toLowerCase()
   const dot = name.lastIndexOf(".")
   const ext = dot > 0 ? name.slice(dot + 1) : ""
-  if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico"].includes(ext)) return "image"
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico", "heic", "heif", "hif", "tif", "tiff"].includes(ext))
+    return "image"
   if (["mp4", "mov", "m4v", "webm", "ogv"].includes(ext)) return "video"
   if (["mp3", "wav", "m4a", "ogg", "flac", "aac"].includes(ext)) return "audio"
   return null
+}
+
+/** Image formats WKWebView doesn't reliably decode over `asset://` (converted via macOS `sips`). */
+export function needsNativeImagePreview(path: string): boolean {
+  const name = basename(path).toLowerCase()
+  const dot = name.lastIndexOf(".")
+  const ext = dot > 0 ? name.slice(dot + 1) : ""
+  return ["heic", "heif", "hif", "tif", "tiff"].includes(ext)
 }
 
 /** True for binary media that should open directly in MediaView instead of reading UTF-8 text. (SVGs are editable text AND previewable!) */
@@ -969,6 +978,11 @@ export function FileIcon({ path, className }: { path: string; className?: string
     case "avif":
     case "ico":
     case "bmp":
+    case "heic":
+    case "heif":
+    case "hif":
+    case "tif":
+    case "tiff":
       return <Image className={cn(svgBase, TONE.image, className)} />
     case "mp4":
     case "mov":

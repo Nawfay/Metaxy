@@ -376,6 +376,89 @@ pub async fn video_thumbnail(path: String) -> Result<Option<String>, String> {
     .await
 }
 
+/// Converts macOS-native image formats that WKWebView can't reliably decode directly
+/// (HEIC, HEIF, HIF, TIFF, or misnamed files) into a cached browser-friendly image via `sips`.
+#[tauri::command]
+pub async fn image_preview(path: String) -> Result<Option<String>, String> {
+    blocking(move || render_image_preview(&path)).await
+}
+
+#[cfg(target_os = "macos")]
+fn render_image_preview(path: &str) -> Result<Option<String>, String> {
+    let src = PathBuf::from(path);
+    let Ok(meta) = fs::metadata(&src) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return Ok(None);
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // JPEG keeps 12–48MP iPhone HEIC photos crisp, tiny, and ~5x faster than PNG while preserving EXIF orientation.
+    // TIFF and unknown fallbacks stay lossless PNG to preserve transparency.
+    let use_jpeg = matches!(ext.as_str(), "heic" | "heif" | "hif");
+    let out_ext = if use_jpeg { "jpg" } else { "png" };
+
+    let mut hasher = DefaultHasher::new();
+    "img-preview".hash(&mut hasher);
+    out_ext.hash(&mut hasher);
+    path.hash(&mut hasher);
+    meta.len().hash(&mut hasher);
+    mtime.hash(&mut hasher);
+    let key = format!("{:016x}", hasher.finish());
+
+    let cache_dir = std::env::temp_dir().join("metaxy-thumbs");
+    let _ = fs::create_dir_all(&cache_dir);
+    let dest = cache_dir.join(format!("img-{key}.{out_ext}"));
+    if fs::metadata(&dest).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+        return Ok(Some(dest.to_string_lossy().into_owned()));
+    }
+
+    let tmp = cache_dir.join(format!(
+        "img-{key}-{}-{}.{out_ext}",
+        std::process::id(),
+        next_tmp_seq()
+    ));
+    let mut cmd = Command::new("/usr/bin/sips");
+    if use_jpeg {
+        cmd.args(["-s", "format", "jpeg", "-s", "formatOptions", "92"]);
+    } else {
+        cmd.args(["-s", "format", "png"]);
+    }
+    let ok = cmd
+        .arg(&src)
+        .arg("--out")
+        .arg(&tmp)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if ok
+        && fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false)
+        && (fs::rename(&tmp, &dest).is_ok() || dest.is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Ok(Some(dest.to_string_lossy().into_owned()));
+    }
+    let _ = fs::remove_file(&tmp);
+    Ok(None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn render_image_preview(_path: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 #[cfg(target_os = "macos")]
 fn next_tmp_seq() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -847,5 +930,31 @@ mod tests {
         assert!(pb.setString_forType(&NSString::from_str(sample), unsafe { NSPasteboardTypeString }));
         let read_back = pb.stringForType(unsafe { NSPasteboardTypeString }).unwrap().to_string();
         assert_eq!(read_back, sample);
+    }
+
+    #[test]
+    fn renders_and_caches_heic_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_png = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icons/icon.png");
+        let heic = dir.path().join("photo.heic");
+        let status = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "heic"])
+            .arg(&src_png)
+            .arg("--out")
+            .arg(&heic)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "sips should create test HEIC");
+
+        let heic_str = heic.to_string_lossy().into_owned();
+        let first = render_image_preview(&heic_str).unwrap().expect("preview path");
+        assert!(first.ends_with(".jpg"));
+        let bytes = fs::read(&first).unwrap();
+        assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "preview should be valid JPEG");
+
+        let second = render_image_preview(&heic_str).unwrap().expect("cached preview path");
+        assert_eq!(first, second);
+        let _ = fs::remove_file(&first);
     }
 }

@@ -120,6 +120,7 @@ export const api = {
   reveal: (path: string) => invoke<void>("reveal", { path }),
   openExternal: (target: string) => invoke<void>("open_external", { target }),
   videoThumbnail: (path: string) => invoke<string | null>("video_thumbnail", { path }),
+  imagePreview: (path: string) => invoke<string | null>("image_preview", { path }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   readClipboard: () => invoke<string>("read_clipboard"),
   copyFiles: (paths: string[]) => invoke<void>("copy_files", { paths }),

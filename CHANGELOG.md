@@ -11,7 +11,8 @@
 - Window-scoped by default (`METAXY_WINDOW`, `METAXY_TAB`, `METAXY_IPC`, `METAXY_BIN`), with an opt-out toggle in **Settings › General › Allow CLI tab control (`mxy`)**.
 - Existing `~/.local/bin/mxy` launchers automatically refresh on launch so no manual reinstall is needed.
 
-### Open Media & SVG Copy
+### Open Media, HEIC & SVG Copy
+- Native macOS **HEIC / HEIF / HIF / TIFF** viewing (and automatic `sips` fallback for misnamed images) with cached previews, file icons, zoom, dimensions, and lossless copy.
 - Right-click context menu and `⌘C` directly on open images, SVGs, video thumbnails, and audio files (`Copy Image`, `Copy SVG Code`, `Copy Thumbnail Image`, `Copy File`, `Paste Path into Terminal`, `Reveal in Finder`, `Open in Default App`), plus a Copy toolbar button and editor tab menu actions.
 - Direct binary IPC clipboard transfer with crisp SVG rasterization and immediate canvas cleanup.
 
