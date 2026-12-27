@@ -3,7 +3,7 @@ import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@
 import { Compartment, EditorState } from "@codemirror/state"
 import { EditorView, lineNumbers } from "@codemirror/view"
 import { ChevronDown, ChevronUp, Columns2, ExternalLink, Eye, EyeOff, GitCommitHorizontal, RotateCw, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import markWireframeDark from "@/assets/mark-wireframe-dark.svg"
 import markWireframeLight from "@/assets/mark-wireframe-light.svg"
 import { Button } from "@/components/ui/button"
@@ -21,10 +21,12 @@ import { basename, cn, mod, plural, relative } from "@/lib/utils"
 import { branchLabel, get, moveFile, set, toast, useStore, worktreeFor, type CommitPreview } from "@/store"
 import { pasteInto } from "@/terminal/sessions"
 import { addToGitignore, closeDiff, openFile, refreshGit } from "@/workspace"
-import { FileIcon, isBinaryMediaFile, isHtmlFile, isMarkdownFile, isSvgFile, mediaKind } from "./FileIcon"
+import { FileIcon, isBinaryMediaFile, isHtmlFile, isMarkdownFile, isPdfFile, isSvgFile, mediaKind } from "./FileIcon"
 import { HtmlView } from "./HtmlView"
 import { MarkdownView } from "./MarkdownView"
 import { MediaView } from "./MediaView"
+
+const PdfView = lazy(() => import("./PdfView"))
 
 function Tabs({
   previewKind,
@@ -454,7 +456,19 @@ export function EditorArea() {
         />
         {isBinaryMedia && current && (
           <div className="absolute inset-0">
-            <MediaView path={current} />
+            {isPdfFile(current) ? (
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center text-xs text-muted-foreground/70">
+                    Loading PDF…
+                  </div>
+                }
+              >
+                <PdfView path={current} />
+              </Suspense>
+            ) : (
+              <MediaView path={current} />
+            )}
           </div>
         )}
         {previewMode === "preview" && current && <div className="absolute inset-0">{renderPreview()}</div>}

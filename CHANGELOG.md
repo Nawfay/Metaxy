@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.11
+
+### Built-in PDF Reader
+- Added a lazy-loaded multi-page PDF reader (`pdfjs-dist`, zero startup overhead until you open a `.pdf`) streamed over raw binary Tauri IPC (`read_binary`).
+- Supports Retina canvas rendering with virtualized off-screen bitmap release, selectable text layer (`⌘C` copy), trackpad pinch-to-zoom & fit-width controls, page counter, dark-mode page invert toggle, right-click context menu, and flash-free live reload when a PDF is regenerated on disk.
+
 ## v0.1.10
 
 ### Terminal Keyboard Protocol (Kitty & `modifyOtherKeys`)

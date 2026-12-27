@@ -62,6 +62,7 @@ pub fn run() {
             files::list_dir,
             files::list_files,
             files::read_text,
+            files::read_binary,
             files::write_text,
             files::path_exists,
             files::resolve_path,

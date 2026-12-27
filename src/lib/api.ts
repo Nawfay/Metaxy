@@ -108,6 +108,7 @@ export const api = {
   listDir: (dir: string) => invoke<Entry[]>("list_dir", { dir }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
   readText: (path: string) => invoke<string>("read_text", { path }),
+  readBinary: (path: string) => invoke<ArrayBuffer>("read_binary", { path }),
   writeText: (path: string, content: string) => invoke<void>("write_text", { path, content }),
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
   resolvePath: (cwd: string, candidate: string) => invoke<string | null>("resolve_path", { cwd, candidate }),

@@ -791,6 +791,10 @@ export function isSvgFile(path: string): boolean {
   return path.toLowerCase().endsWith(".svg")
 }
 
+export function isPdfFile(path: string): boolean {
+  return path.toLowerCase().endsWith(".pdf")
+}
+
 type MediaKind = "image" | "video" | "audio" | null
 
 export function mediaKind(path: string): MediaKind {
@@ -812,8 +816,9 @@ export function needsNativeImagePreview(path: string): boolean {
   return ["heic", "heif", "hif", "tif", "tiff"].includes(ext)
 }
 
-/** True for binary media that should open directly in MediaView instead of reading UTF-8 text. (SVGs are editable text AND previewable!) */
+/** True for binary media/documents that open directly in MediaView/PdfView instead of reading UTF-8 text. */
 export function isBinaryMediaFile(path: string): boolean {
+  if (isPdfFile(path)) return true
   const k = mediaKind(path)
   return k !== null && !isSvgFile(path)
 }

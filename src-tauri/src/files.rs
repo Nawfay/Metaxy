@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Manager};
 
 const MAX_TEXT: u64 = 8 * 1024 * 1024;
+const MAX_BINARY: u64 = 200 * 1024 * 1024;
 const MAX_FILES: usize = 60_000;
 
 /// Noise that never belongs in the tree, even when not gitignored.
@@ -113,6 +114,19 @@ pub async fn read_text(path: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn write_text(path: String, content: String) -> Result<(), String> {
     blocking(move || fs::write(&path, content).map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn read_binary(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = blocking(move || {
+        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_BINARY {
+            return Err("file too large to preview inline (over 200 MB)".into());
+        }
+        fs::read(&path).map_err(|e| e.to_string())
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

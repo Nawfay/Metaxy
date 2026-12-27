@@ -84,6 +84,7 @@ body {
   input,
   textarea,
   .cm-content,
+  .textLayer,
   .md-prose,
   .selectable {
     -webkit-user-select: text;
@@ -355,4 +356,34 @@ body {
     linear-gradient(-45deg, transparent 75%, hsl(var(--muted) / 0.7) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* pdf.js selectable text layer */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+.textLayer ::selection {
+  background: rgba(59, 130, 246, 0.28);
+}
+.textLayer br::selection {
+  background: transparent;
 }
