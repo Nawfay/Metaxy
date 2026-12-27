@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.10
+
+### Terminal Keyboard Protocol (Kitty & `modifyOtherKeys`)
+- Added **Kitty Keyboard Protocol** Flag 1 (`Disambiguate escape codes`: `CSI ? u`, `CSI > u`, `CSI < u`, `CSI = u`) with separate normal/alternate screen stacks and reset handling (`RIS` / `DECSTR`).
+- Added **xterm `modifyOtherKeys`** support (`CSI > 4 ; 1|2 m` and `CSI ? 4 m` query) plus a legacy VT fallback mapping `Shift+Enter` to `\x1b\r`.
+- Fixes `Shift+Enter` newline insertion across **AGY CLI, Claude Code, Codex, OpenCode, and `zsh`**, while unlocking disambiguated `Ctrl+Enter`, `Shift+Tab`, `Option+Backspace`, `Ctrl+I` / `Ctrl+M` / `Ctrl+[`, and zero-delay `Escape` in modern TUIs and Vim/Neovim.
+
 ## v0.1.9
 
 ### Session-to-session communication (`mxy`)

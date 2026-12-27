@@ -6,6 +6,7 @@ import { WebglAddon } from "@xterm/addon-webgl"
 import { Terminal, type ILink } from "@xterm/xterm"
 import { api } from "@/lib/api"
 import { pasteClipboardIntoTerminal } from "@/lib/clipboard"
+import { attachKeyboardProtocol } from "./keyboard"
 import { buildCliCommand, buildForkCommand, getCli, inferCli, shellQuote } from "@/lib/clis"
 import type { Prefs } from "@/lib/settings"
 import { basename, storage, uid } from "@/lib/utils"
@@ -451,6 +452,7 @@ async function attach(session: Session, command: string | null) {
   term.loadAddon(new WebLinksAddon((_e, uri) => openTerminalUri(uri)))
   const links = term.registerLinkProvider(fileLinks(term, session.id))
   term.open(el)
+  const keyboard = attachKeyboardProtocol(term)
   const onData = term.onData((d) => void api.termWrite(ptyId, d))
   const onSel = term.onSelectionChange(() => {
     for (const fn of selectionListeners) fn()
@@ -496,6 +498,7 @@ async function attach(session: Session, command: string | null) {
       el.removeEventListener("paste", onPaste, true)
       el.removeEventListener("mousedown", onMouseDown)
       links.dispose()
+      keyboard.dispose()
       onData.dispose()
       onSel.dispose()
       clearTimeout(entry.revealTimer)
