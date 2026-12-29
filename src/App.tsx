@@ -1,6 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import markWireframeDark from "@/assets/mark-wireframe-dark.svg"
 import markWireframeLight from "@/assets/mark-wireframe-light.svg"
@@ -11,12 +11,13 @@ import { SettingsView } from "@/components/SettingsView"
 import { SidebarColumn } from "@/components/Sidebar"
 import { Toast } from "@/components/Toast"
 import { TopBar } from "@/components/TopBar"
+import { Kbd } from "@/components/ui/modal"
 import { Welcome } from "@/components/Welcome"
 import { editor } from "@/editor/controller"
 import { api, type OpenFileRequest } from "@/lib/api"
 import { shellQuote } from "@/lib/clis"
 import { isInternalNativeDrag } from "@/lib/nativeDrag"
-import { basename, dirname, plural } from "@/lib/utils"
+import { basename, dirname, mod, plural } from "@/lib/utils"
 import { installMenu } from "@/menu"
 import { get, set, toast, useStore, type OsDropTarget } from "@/store"
 import { applyTerminalPrefs, killAll, onOpenFile, pasteInto, readSessionScreen, setTerminalTheme } from "@/terminal/sessions"
@@ -257,6 +258,62 @@ function Workspace() {
   )
 }
 
+function QuitPrompt() {
+  const [prompt, setPrompt] = useState<{ nonce: number; durationMs: number } | null>(null)
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let unlisten: (() => void) | null = null
+    let alive = true
+    void api
+      .onQuitConfirmPrompt((durationMs) => {
+        if (!alive) return
+        clearTimeout(timer)
+        setPrompt((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, durationMs }))
+        timer = setTimeout(() => setPrompt(null), durationMs)
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn
+        else fn()
+      })
+    return () => {
+      alive = false
+      clearTimeout(timer)
+      unlisten?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!prompt) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPrompt(null)
+        void api.cancelQuit()
+      }
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [prompt])
+
+  if (!prompt) return null
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-[70] flex justify-center px-4">
+      <div className="relative overflow-hidden rounded-lg border bg-background/95 px-3.5 py-2 text-xs text-foreground shadow-xl backdrop-blur-sm">
+        <div className="flex items-center gap-2">
+          <span>Press</span>
+          <Kbd>{mod}Q</Kbd>
+          <span>again to quit</span>
+        </div>
+        <div
+          key={prompt.nonce}
+          className="absolute inset-x-0 bottom-0 h-[2px] origin-left bg-foreground/45"
+          style={{ animation: `quit-countdown ${prompt.durationMs}ms linear forwards` }}
+        />
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const repoRoot = useStore((s) => s.repo?.root)
   const isGit = useStore((s) => !!s.repo?.isGit)
@@ -305,6 +362,10 @@ export default function App() {
   }, [prefs.cliSessionControl])
 
   useEffect(() => {
+    void api.setConfirmQuit(prefs.confirmQuit)
+  }, [prefs.confirmQuit])
+
+  useEffect(() => {
     editor.applyPrefs(prefs)
   }, [prefs.editorFontSize, prefs.editorLineHeight, prefs.editorWordWrap, prefs.editorTabSize])
 
@@ -326,6 +387,7 @@ export default function App() {
       {settingsOpen && <SettingsView />}
       <Dialogs />
       <Toast />
+      <QuitPrompt />
     </>
   )
 }

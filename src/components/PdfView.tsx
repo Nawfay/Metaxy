@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, FileText, Loader2, Maximize2, Minus, Plus, SunMoon } from "lucide-react"
+import { Copy, ExternalLink, FileText, Loader2, Maximize2, SunMoon, ZoomIn, ZoomOut } from "lucide-react"
 import * as pdfjs from "pdfjs-dist"
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist"
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url"
@@ -16,6 +16,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 const GAP = 14
 const PAD = 20
+const ZOOM_STEPS = [0.25, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
 
 type Size = { w: number; h: number }
 type Loaded = { doc: PDFDocumentProxy; sizes: Size[] }
@@ -351,10 +352,44 @@ export default function PdfView({ path }: { path: string }) {
     ])
   }
 
-  const stepZoom = (dir: 1 | -1) => {
-    const cur = zoom === "fit" ? scale : zoom
-    setZoom(Math.min(4, Math.max(0.25, Math.round((cur + dir * 0.15) * 100) / 100)))
-  }
+  const stepZoom = useCallback(
+    (dir: 1 | -1) => {
+      setZoom((z) => {
+        const cur = z === "fit" ? scale : z
+        if (dir > 0) {
+          return ZOOM_STEPS.find((s) => s > cur + 0.01) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]
+        }
+        for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+          if (ZOOM_STEPS[i] < cur - 0.01) return ZOOM_STEPS[i]
+        }
+        return ZOOM_STEPS[0]
+      })
+    },
+    [scale],
+  )
+
+  // Keyboard zoom shortcuts (⌘+ / ⌘- / ⌘0) when the PDF viewer is focused.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+      const st = get()
+      if (st.focusArea !== "editor" || st.settingsOpen || st.dialog) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault()
+        stepZoom(1)
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault()
+        stepZoom(-1)
+      } else if (e.key === "0") {
+        e.preventDefault()
+        setZoom("fit")
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [stepZoom])
 
   return (
     <div
@@ -363,6 +398,68 @@ export default function PdfView({ path }: { path: string }) {
       onContextMenu={openContextMenu}
       className="relative flex h-full w-full flex-col bg-background"
     >
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b bg-background px-3 text-xs text-muted-foreground">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate text-foreground/90">{basename(path)}</span>
+          {loaded && (
+            <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+              {page} / {sizes.length}
+            </span>
+          )}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="inline-flex items-center gap-0.5 rounded-md border bg-muted/30 p-0.5">
+            <Button
+              size="icon-sm"
+              title="Zoom out (⌘-)"
+              disabled={scale <= ZOOM_STEPS[0] + 0.005}
+              onClick={() => stepZoom(-1)}
+            >
+              <ZoomOut className="!size-3.5" />
+            </Button>
+            <button
+              type="button"
+              onClick={() => setZoom(zoom === "fit" ? 1 : "fit")}
+              title="Toggle Fit / 100% (⌘0)"
+              className="min-w-[46px] rounded px-1.5 py-0.5 text-center font-mono text-[11px] tabular-nums text-foreground/90 transition-colors hover:bg-accent hover:text-foreground"
+            >
+              {zoom === "fit" ? "Fit" : `${Math.round(scale * 100)}%`}
+            </button>
+            <Button
+              size="icon-sm"
+              title="Zoom in (⌘+)"
+              disabled={scale >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.005}
+              onClick={() => stepZoom(1)}
+            >
+              <ZoomIn className="!size-3.5" />
+            </Button>
+          </div>
+          <Button size="icon-sm" active={zoom === "fit"} title="Fit width (⌘0)" onClick={() => setZoom("fit")}>
+            <Maximize2 className="!size-3.5" />
+          </Button>
+          <span className="mx-0.5 h-4 w-px bg-border" />
+          <Button
+            size="icon-sm"
+            active={invert}
+            title="Invert pages for dark mode"
+            onClick={() => {
+              const next = !invert
+              setInvert(next)
+              storage.set("metaxy:pdfInvert", next)
+            }}
+          >
+            <SunMoon className="!size-3.5" />
+          </Button>
+          <Button size="icon-sm" title="Copy file" onClick={() => void copyFileObject()}>
+            <Copy className="!size-3.5" />
+          </Button>
+          <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
+            <ExternalLink className="!size-3.5" />
+          </Button>
+        </div>
+      </div>
+
       <div
         ref={scroller}
         onScroll={onScroll}
@@ -412,55 +509,6 @@ export default function PdfView({ path }: { path: string }) {
             <span>Loading PDF…</span>
           </div>
         )}
-      </div>
-
-      <div className="flex h-8 shrink-0 items-center justify-between border-t px-3 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5 truncate">
-          <FileText className="h-3 w-3 shrink-0" />
-          <span className="truncate">{basename(path)}</span>
-          {loaded && (
-            <span className="font-mono tabular-nums text-muted-foreground/75">
-              · {page} / {sizes.length}
-            </span>
-          )}
-        </span>
-        <div className="flex items-center gap-0.5">
-          <Button
-            size="icon-sm"
-            active={invert}
-            title="Invert pages for dark mode"
-            onClick={() => {
-              const next = !invert
-              setInvert(next)
-              storage.set("metaxy:pdfInvert", next)
-            }}
-          >
-            <SunMoon className="!size-3" />
-          </Button>
-          <Button size="icon-sm" title="Zoom out" onClick={() => stepZoom(-1)}>
-            <Minus className="!size-3" />
-          </Button>
-          <button
-            type="button"
-            onClick={() => setZoom(zoom === "fit" ? 1 : "fit")}
-            title="Toggle Fit / 100%"
-            className="min-w-[40px] rounded px-1.5 py-0.5 text-center font-mono text-[10.5px] tabular-nums transition-colors hover:bg-accent hover:text-foreground"
-          >
-            {zoom === "fit" ? "Fit" : `${Math.round(scale * 100)}%`}
-          </button>
-          <Button size="icon-sm" title="Zoom in" onClick={() => stepZoom(1)}>
-            <Plus className="!size-3" />
-          </Button>
-          <Button size="icon-sm" title="Fit width" onClick={() => setZoom("fit")}>
-            <Maximize2 className="!size-3" />
-          </Button>
-          <Button size="icon-sm" title="Copy file" onClick={() => void copyFileObject()}>
-            <Copy className="!size-3" />
-          </Button>
-          <Button size="icon-sm" title="Open in default app" onClick={() => void api.openExternal(path)}>
-            <ExternalLink className="!size-3" />
-          </Button>
-        </div>
       </div>
     </div>
   )

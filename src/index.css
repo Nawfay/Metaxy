@@ -387,3 +387,12 @@ body {
 .textLayer br::selection {
   background: transparent;
 }
+
+@keyframes quit-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

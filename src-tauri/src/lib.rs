@@ -44,6 +44,11 @@ pub fn run() {
             windows::refresh_installed_cli();
             Ok(())
         })
+        .on_menu_event(|app, event| {
+            if event.id() == windows::QUIT_MENU_ID {
+                windows::handle_quit_menu(app);
+            }
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::Destroyed = event {
                 windows::closed(window.app_handle(), window.label());
@@ -59,6 +64,8 @@ pub fn run() {
             windows::install_cli,
             windows::confirm_with_suppress,
             windows::native_edit_action,
+            windows::set_confirm_quit,
+            windows::cancel_quit,
             files::list_dir,
             files::list_files,
             files::read_text,

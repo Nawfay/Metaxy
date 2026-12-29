@@ -24,6 +24,8 @@ export type Prefs = {
   // General / lifecycle
   confirmCloseRunning: boolean
   confirmTrash: boolean
+  /** Require pressing ⌘Q twice within 1.8s before quitting Metaxy. */
+  confirmQuit: boolean
   /** Minutes to keep another project's terminals alive after switching repos. -1 = forever, 0 = kill immediately. Always infinite while on Home. */
   bgTerminalTimeoutMin: number
   /** Seconds between automatic background `git fetch` checks (0 = off). */
@@ -60,6 +62,7 @@ export const DEFAULT_PREFS: Prefs = {
 
   confirmCloseRunning: true,
   confirmTrash: true,
+  confirmQuit: true,
   bgTerminalTimeoutMin: 30,
   gitAutoFetchSec: 180,
   cliSessionControl: true,

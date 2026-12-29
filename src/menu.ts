@@ -117,7 +117,7 @@ export async function installMenu() {
       await PredefinedMenuItem.new({ item: "HideOthers" }),
       await PredefinedMenuItem.new({ item: "ShowAll" }),
       await sep(),
-      await PredefinedMenuItem.new({ item: "Quit" }),
+      await MenuItem.new({ id: "metaxy-quit", text: "Quit Metaxy", accelerator: "CmdOrCtrl+Q" }),
     ],
   })
 

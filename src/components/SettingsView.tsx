@@ -403,6 +403,12 @@ export function SettingsView() {
                     onChange={(next) => updatePrefs({ confirmTrash: next })}
                   />
                   <ToggleRow
+                    label="Press ⌘Q twice to quit"
+                    description="Require pressing ⌘Q a second time within 1.8 seconds to quit Metaxy, preventing accidental quits when reaching for ⌘W or ⌘Tab."
+                    checked={prefs.confirmQuit}
+                    onChange={(next) => updatePrefs({ confirmQuit: next })}
+                  />
+                  <ToggleRow
                     label="Allow CLI tab control (mxy)"
                     description="Let terminals and agents (like AGY or Claude Code) list, read, and message other tabs in the same window via `mxy tabs`, `mxy read`, and `mxy send`."
                     checked={prefs.cliSessionControl}

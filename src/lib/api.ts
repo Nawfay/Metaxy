@@ -104,6 +104,8 @@ export const api = {
     return res.confirmed
   },
   nativeEditAction: (action: "copy" | "cut" | "paste" | "selectAll") => invoke<void>("native_edit_action", { action }),
+  setConfirmQuit: (enabled: boolean) => invoke<void>("set_confirm_quit", { enabled }),
+  cancelQuit: () => invoke<void>("cancel_quit"),
 
   listDir: (dir: string) => invoke<Entry[]>("list_dir", { dir }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
@@ -209,4 +211,6 @@ export const api = {
   onGitChanged: (fn: () => void) => getCurrentWebviewWindow().listen("git-changed", () => fn()),
   onIpcReadScreen: (fn: (req: { requestId: number; ptyId: string; lines: number }) => void) =>
     getCurrentWebviewWindow().listen<{ requestId: number; ptyId: string; lines: number }>("ipc-read-screen", (e) => fn(e.payload)),
+  onQuitConfirmPrompt: (fn: (durationMs: number) => void) =>
+    getCurrentWebviewWindow().listen<number>("quit-confirm-prompt", (e) => fn(e.payload)),
 }

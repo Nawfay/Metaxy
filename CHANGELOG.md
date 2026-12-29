@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.12
+
+### PDF Viewer Zoom Controls
+- Added a dedicated top toolbar to the built-in PDF viewer with a grouped **Zoom Out / Fit / Zoom In** control pill, clean preset zoom stepping (`25%`–`400%`), Fit Width button, page badge (`1 / 12`), dark-page invert toggle, Copy File, and Open in Default App.
+- Added **`⌘+`**, **`⌘-`**, and **`⌘0`** keyboard zoom shortcuts while viewing PDFs (alongside trackpad pinch-to-zoom).
+
+### Accidental Quit Protection (`⌘Q`)
+- Added **Settings › General › Press `⌘Q` twice to quit** (enabled by default, synced across all open windows).
+- Pressing `⌘Q` once shows a top-center countdown HUD (`Press ⌘Q again to quit`, cancellable with `Esc`); pressing `⌘Q` again within `1.8s` quits cleanly across all windows (and still quits immediately when zero windows are open).
+
 ## v0.1.11
 
 ### Built-in PDF Reader

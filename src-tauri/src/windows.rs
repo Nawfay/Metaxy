@@ -5,7 +5,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
@@ -28,7 +28,6 @@ pub struct LaunchRequest {
     pub window: Option<String>,
 }
 
-#[derive(Default)]
 pub struct Windows {
     /// Folder each window should open once its page loads.
     pending: Mutex<HashMap<String, String>>,
@@ -37,6 +36,94 @@ pub struct Windows {
     /// Repo root each window currently has open.
     repos: Mutex<HashMap<String, String>>,
     cli_taken: Mutex<bool>,
+    /// When enabled, `⌘Q` / Quit menu requires a second press within `QUIT_CONFIRM_WINDOW_MS`.
+    confirm_quit: AtomicBool,
+    last_quit_press_ms: AtomicU64,
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            pending_file: Mutex::new(HashMap::new()),
+            repos: Mutex::new(HashMap::new()),
+            cli_taken: Mutex::new(false),
+            confirm_quit: AtomicBool::new(true),
+            last_quit_press_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+pub const QUIT_MENU_ID: &str = "metaxy-quit";
+const QUIT_CONFIRM_WINDOW_MS: u64 = 1800;
+const QUIT_DEBOUNCE_MS: u64 = 120;
+
+#[derive(Debug, PartialEq, Eq)]
+enum QuitDecision {
+    Quit,
+    Prompt,
+    IgnoreBounce,
+}
+
+fn decide_quit(confirm: bool, visible_windows: usize, prev_ms: u64, now_ms: u64) -> QuitDecision {
+    if !confirm || visible_windows == 0 {
+        return QuitDecision::Quit;
+    }
+    if prev_ms > 0 {
+        let elapsed = now_ms.saturating_sub(prev_ms);
+        if elapsed < QUIT_DEBOUNCE_MS {
+            return QuitDecision::IgnoreBounce;
+        }
+        if elapsed <= QUIT_CONFIRM_WINDOW_MS {
+            return QuitDecision::Quit;
+        }
+    }
+    QuitDecision::Prompt
+}
+
+#[tauri::command]
+pub fn set_confirm_quit(state: State<'_, crate::AppState>, enabled: bool) {
+    state.windows.confirm_quit.store(enabled, Ordering::SeqCst);
+    if !enabled {
+        state.windows.last_quit_press_ms.store(0, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+pub fn cancel_quit(state: State<'_, crate::AppState>) {
+    state.windows.last_quit_press_ms.store(0, Ordering::SeqCst);
+}
+
+/// Handles the custom `Quit Metaxy` (`⌘Q`) menu item directly in Rust so it also works
+/// cleanly when zero windows are open or across multiple windows.
+pub fn handle_quit_menu(app: &AppHandle) {
+    let state = app.state::<crate::AppState>();
+    let confirm = state.windows.confirm_quit.load(Ordering::SeqCst);
+    let visible: Vec<_> = app
+        .webview_windows()
+        .into_values()
+        .filter(|w| w.is_visible().unwrap_or(false))
+        .collect();
+    let now = crate::terminal::now_ms().max(1);
+    let prev = state.windows.last_quit_press_ms.load(Ordering::SeqCst);
+
+    match decide_quit(confirm, visible.len(), prev, now) {
+        QuitDecision::Quit => {
+            state.windows.last_quit_press_ms.store(0, Ordering::SeqCst);
+            app.exit(0);
+        }
+        QuitDecision::IgnoreBounce => {}
+        QuitDecision::Prompt => {
+            state.windows.last_quit_press_ms.store(now, Ordering::SeqCst);
+            if let Some(focused) = visible.iter().find(|w| w.is_focused().unwrap_or(false)) {
+                let _ = focused.emit("quit-confirm-prompt", QUIT_CONFIRM_WINDOW_MS);
+            } else {
+                for w in &visible {
+                    let _ = w.emit("quit-confirm-prompt", QUIT_CONFIRM_WINDOW_MS);
+                }
+            }
+        }
+    }
 }
 
 fn session_file(app: &AppHandle) -> Option<PathBuf> {
@@ -622,5 +709,18 @@ mod tests {
         let req = launch_from_args(&["mxy".into(), ".".into()], &cwd);
         assert!(req.file.is_none());
         assert!(req.dir.is_some());
+    }
+
+    #[test]
+    fn quit_confirm_state_machine() {
+        // Disabled or no visible windows -> quit immediately.
+        assert_eq!(decide_quit(false, 2, 0, 1000), QuitDecision::Quit);
+        assert_eq!(decide_quit(true, 0, 0, 1000), QuitDecision::Quit);
+        // First press arms prompt; rapid bounce is ignored; second press in window quits; expired press re-prompts.
+        assert_eq!(decide_quit(true, 1, 0, 1000), QuitDecision::Prompt);
+        assert_eq!(decide_quit(true, 1, 1000, 1050), QuitDecision::IgnoreBounce);
+        assert_eq!(decide_quit(true, 1, 1000, 1500), QuitDecision::Quit);
+        assert_eq!(decide_quit(true, 1, 1000, 2800), QuitDecision::Quit);
+        assert_eq!(decide_quit(true, 1, 1000, 2801), QuitDecision::Prompt);
     }
 }
