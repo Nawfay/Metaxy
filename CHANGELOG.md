@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.13
+
+### Fast-Typing & Terminal Input Fixes
+- Fixed duplicated uppercase text and blank space gaps during fast/aggressive typing on macOS `WKWebView` (works around `xterm.js` `#6078` by keeping the hidden helper textarea cleared whenever not actively composing IME text).
+- Added a strict FIFO write queue with burst coalescing for terminal input so rapid keystrokes can never overtake each other across Tauri IPC.
+
 ## v0.1.12
 
 ### PDF Viewer Zoom Controls

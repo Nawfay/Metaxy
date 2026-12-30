@@ -453,7 +453,77 @@ async function attach(session: Session, command: string | null) {
   const links = term.registerLinkProvider(fileLinks(term, session.id))
   term.open(el)
   const keyboard = attachKeyboardProtocol(term)
-  const onData = term.onData((d) => void api.termWrite(ptyId, d))
+
+  // Work around xterm.js 6.0 (#6078) on macOS WKWebView:
+  // Uppercase A-Z and Space bypass `_keyDown`'s `preventDefault()` and silently accumulate in
+  // xterm's hidden textarea. When fast typing triggers a keyCode 229 / composition check,
+  // `CompositionHelper` re-emits the entire stale textarea (turning skipped lowercase words
+  // into gaps of spaces and duplicating uppercase text). Keep the textarea empty whenever idle.
+  const ta = term.textarea
+  let composing = false
+  let compEndTimer: ReturnType<typeof setTimeout> | undefined
+  if (ta) ta.setAttribute("autocomplete", "off")
+  const clearTextareaIfIdle = () => {
+    if (!composing && ta && ta.value) ta.value = ""
+  }
+  const onCompositionStart = () => {
+    clearTimeout(compEndTimer)
+    composing = true
+  }
+  const onCompositionEnd = () => {
+    clearTimeout(compEndTimer)
+    // Registered after `term.open(el)`, so this 0ms macrotask runs right after xterm's
+    // `CompositionHelper._finalizeComposition` 0ms timer finishes reading the composed text.
+    compEndTimer = setTimeout(() => {
+      composing = false
+      if (ta && ta.value) ta.value = ""
+    }, 0)
+  }
+  // Parent capture phase runs before xterm's textarea capture listener, ensuring stale
+  // non-IME text is never visible to `CompositionHelper._handleAnyTextareaChanges()`.
+  const onCaptureKeyDown = (e: KeyboardEvent) => {
+    if (!composing && !e.isComposing && ta && ta.value) ta.value = ""
+  }
+  const onTextareaInput = (e: Event) => {
+    if (!composing && !(e as InputEvent).isComposing && ta && ta.value) ta.value = ""
+  }
+  const onTextareaBlur = () => {
+    clearTimeout(compEndTimer)
+    composing = false
+  }
+  if (ta) {
+    ta.addEventListener("compositionstart", onCompositionStart)
+    ta.addEventListener("compositionend", onCompositionEnd)
+    ta.addEventListener("input", onTextareaInput)
+    ta.addEventListener("blur", onTextareaBlur)
+  }
+  el.addEventListener("keydown", onCaptureKeyDown, true)
+
+  // Serialize PTY writes strictly in FIFO order and coalesce bursts while an IPC call is in flight.
+  // Rapid keystrokes firing concurrent Tauri `invoke` calls can overtake each other on
+  // WKURLSchemeHandler and scramble fast typing (e.g. `FUCK ` -> `FUC K`).
+  let writeBuf = ""
+  let writeInFlight = false
+  let writeDisposed = false
+  const flushWrites = () => {
+    if (writeDisposed || writeInFlight || !writeBuf) return
+    const chunk = writeBuf
+    writeBuf = ""
+    writeInFlight = true
+    void api
+      .termWrite(ptyId, chunk)
+      .catch(() => {})
+      .finally(() => {
+        writeInFlight = false
+        if (!writeDisposed && writeBuf) flushWrites()
+      })
+  }
+  const onData = term.onData((d) => {
+    writeBuf += d
+    flushWrites()
+    clearTextareaIfIdle()
+    queueMicrotask(clearTextareaIfIdle)
+  })
   const onSel = term.onSelectionChange(() => {
     for (const fn of selectionListeners) fn()
   })
@@ -494,6 +564,16 @@ async function attach(session: Session, command: string | null) {
     lastCols: initCols,
     lastRows: initRows,
     dispose: () => {
+      writeDisposed = true
+      writeBuf = ""
+      clearTimeout(compEndTimer)
+      if (ta) {
+        ta.removeEventListener("compositionstart", onCompositionStart)
+        ta.removeEventListener("compositionend", onCompositionEnd)
+        ta.removeEventListener("input", onTextareaInput)
+        ta.removeEventListener("blur", onTextareaBlur)
+      }
+      el.removeEventListener("keydown", onCaptureKeyDown, true)
       el.removeEventListener("focusin", onFocus)
       el.removeEventListener("paste", onPaste, true)
       el.removeEventListener("mousedown", onMouseDown)
