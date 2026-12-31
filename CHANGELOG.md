@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.14
+
+### Calx Language Support
+- Added lazy-loaded syntax highlighting for **Calx** (`.calx` files and ` ```calx ` Markdown code fences) based on Calx's official grammar, including keywords, primitive types, `///` doc comments, `@` attributes, numeric type suffixes, `{expr}` string interpolation, and multi-line raw strings (`#"..."#` / `##"..."##` / `###"..."###`).
+- Added the official Calx `C-x` monogram file icon in Metaxy's muted file-tree palette.
+
 ## v0.1.13
 
 ### Fast-Typing & Terminal Input Fixes

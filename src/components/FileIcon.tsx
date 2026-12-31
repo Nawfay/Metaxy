@@ -39,6 +39,7 @@ const TONE = {
   ruby: "text-[#9e4959]/85 dark:text-[#c97988]/80",
   kotlin: "text-[#735c9c]/85 dark:text-[#a68fd1]/80",
   zig: "text-[#a67632]/85 dark:text-[#cf9f5d]/80",
+  calx: "text-[#6b655c]/75 dark:text-[#a8a196]/72",
   java: "text-[#9c5a44]/85 dark:text-[#c98771]/80",
   lua: "text-[#4a5c96]/85 dark:text-[#7e91cc]/80",
   godot: "text-[#4a7ba3]/85 dark:text-[#78a8cf]/80",
@@ -483,6 +484,18 @@ function ZigMark({ className }: IconProps) {
   )
 }
 
+/** Official Calx C-x monogram mark (ellipog/calx assets/logo/calx-mark.svg). */
+function CalxMark({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 128 128" fill="none" className={cn(svgBase, TONE.calx, className)} aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M78.142 49.858 L69.657 41.373 A32 32 0 1 0 69.657 86.627 L110.627 45.657 A8 8 0 0 0 99.314 34.343 L58.343 75.314 A16 16 0 1 1 58.343 52.686 L66.828 61.172 Z M95.113 66.828 L110.627 82.343 A8 8 0 0 1 99.314 93.657 L83.799 78.142 Z"
+      />
+    </svg>
+  )
+}
+
 /** Minimalist Java coffee cup with gentle steam. */
 function JavaMark({ className }: IconProps) {
   return (
@@ -898,6 +911,8 @@ export function FileIcon({ path, className }: { path: string; className?: string
       return <PhpMark className={className} />
     case "zig":
       return <ZigMark className={className} />
+    case "calx":
+      return <CalxMark className={className} />
     case "lua":
       return <LuaMark className={className} />
     case "gd":

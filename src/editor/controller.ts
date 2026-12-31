@@ -11,6 +11,12 @@ const extraLanguages: LanguageDescription[] = [
     load: () => import("@fazelstudio/codemirror-lang-astro").then((m) => m.astro()),
   }),
   LanguageDescription.of({
+    name: "Calx",
+    alias: ["calx"],
+    extensions: ["calx"],
+    load: () => import("./calx").then((m) => m.calx()),
+  }),
+  LanguageDescription.of({
     name: "GDScript",
     alias: ["gdscript", "gd"],
     extensions: ["gd"],
